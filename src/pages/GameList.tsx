@@ -27,7 +27,7 @@ import {
 } from "../api";
 import { showLibraryPicker } from "../components/LibraryPickerModal";
 import { ROUTE_GAME_DETAIL, ROUTE_SETTINGS, ROUTE_DOWNLOADS } from "../routes";
-import { useT } from "../i18n";
+import { useT, formatDownloadError } from "../i18n";
 import { toaster } from "@decky/api";
 
 interface SearchResult {
@@ -160,7 +160,7 @@ export function GameList() {
           } else if (phase === "failed") {
             if (pollRef.current) clearInterval(pollRef.current);
             pollRef.current = null;
-            setAddStatus(st.error || t("downloadFailed"));
+            setAddStatus(formatDownloadError(t, st.error));
             setActiveDownloadId(null);
             setActiveDownloadPhase("");
             setDownloadPct(0); setDownloadSpeed(0); setDownloadBytes({ read: 0, total: 0 });

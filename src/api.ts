@@ -65,6 +65,12 @@ export const getDownloadStatus = async (appid: number) =>
 export const getActiveDownloads = async () =>
   parseResult(await call<[], string>("get_active_downloads"));
 
+export const getSmartSources = async () =>
+  parseResult(await call<[], string>("get_smart_sources"));
+
+export const setSmartSources = async (enabled: boolean) =>
+  parseResult(await call<[boolean], string>("set_smart_sources", enabled));
+
 export const cancelDownload = async (appid: number) =>
   parseResult(await call<[number], string>("cancel_download", appid));
 

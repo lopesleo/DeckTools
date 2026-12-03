@@ -252,6 +252,14 @@ class Plugin:
         from downloads import load_launcher_path
         return _j({"success": True, "path": load_launcher_path()})
 
+    async def get_smart_sources(self) -> str:
+        from downloads import get_smart_sources
+        return _j(get_smart_sources())
+
+    async def set_smart_sources(self, enabled: bool) -> str:
+        from downloads import set_smart_sources
+        return _j(set_smart_sources(enabled))
+
     # ==========================================================================
     # Steam Utils
     # ==========================================================================

@@ -27,7 +27,7 @@ from config import (
 from http_client import ensure_http_client
 from paths import backend_path, data_path, get_plugin_dir
 from steam_utils import detect_steam_install_path, has_lua_for_app
-from utils import ensure_temp_download_dir
+from utils import ensure_temp_download_dir, read_text, write_text
 
 try:
     import decky  # type: ignore
@@ -1899,15 +1899,574 @@ async def repair_appmanifest(appid: int) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Multi-source aggregation (smart merge)
+# ---------------------------------------------------------------------------
+
+_MANIFEST_NAME_RE = re.compile(r"^(\d+)_(\d+)\.manifest$", re.IGNORECASE)
+
+_SMART_SOURCES_FILE = "smart_sources.txt"
+
+
+def _smart_sources_enabled() -> bool:
+    """Whether to aggregate every source (default) or use first-success.
+
+    The escape hatch exists because a source that starts serving bad keys would
+    otherwise poison every merge; turning this off restores the old behaviour
+    without a plugin downgrade.
+    """
+    value = read_text(data_path(_SMART_SOURCES_FILE)).strip().lower()
+    return value not in ("0", "false", "off", "no")
+
+
+def set_smart_sources(enabled: bool) -> dict:
+    """Persist the smart-sources toggle."""
+    try:
+        write_text(data_path(_SMART_SOURCES_FILE), "1" if enabled else "0")
+        return {"success": True, "enabled": bool(enabled)}
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+def get_smart_sources() -> dict:
+    """Read the smart-sources toggle."""
+    return {"success": True, "enabled": _smart_sources_enabled()}
+
+# Per-source ceiling while aggregating. A dead source must not hold the whole
+# merge hostage, and every source is fetched in parallel anyway.
+_SOURCE_FETCH_TIMEOUT = 30
+
+
+def _build_source_request(api: dict, appid: int) -> tuple[str, dict, int, int]:
+    """Return (url, headers, success_code, unavailable_code) for one API entry.
+
+    Credentials never travel in the URL: Hubcap's api_key is moved out of the
+    query string into an Authorization header so it cannot end up in a log line.
+    """
+    template = api.get("url", "")
+    url = template.replace("<appid>", str(appid))
+    headers = {"User-Agent": USER_AGENT}
+
+    if "hubcapmanifest.com" in url or "morrenus.xyz" in url:
+        from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+        parts = urlsplit(url)
+        remaining = []
+        token = ""
+        for key, value in parse_qsl(parts.query, keep_blank_values=True):
+            if key == "api_key":
+                token = value
+            else:
+                remaining.append((key, value))
+        url = urlunsplit((parts.scheme, parts.netloc, parts.path,
+                          urlencode(remaining), parts.fragment))
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+
+    if "ryuu.lol" in url:
+        cookie = load_ryu_cookie()
+        if cookie:
+            headers.update({
+                "Cookie": cookie,
+                "Referer": "https://generator.ryuu.lol/",
+                "Authority": "generator.ryuu.lol",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Upgrade-Insecure-Requests": "1",
+                "Sec-Fetch-Dest": "document",
+                "Sec-Fetch-Mode": "navigate",
+                "Sec-Fetch-Site": "same-origin",
+            })
+        else:
+            logger.warning("DeckTools: Ryuu API detected but ryuu_cookie.txt not found or empty!")
+
+    return (url, headers,
+            int(api.get("success_code", 200)),
+            int(api.get("unavailable_code", 404)))
+
+
+def _looks_like_zip(blob: bytes) -> bool:
+    return blob[:4] in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
+
+
+def _bundle_from_zip(appid: int, name: str, index: int, blob: bytes):
+    """Turn one source's zip into a SourceBundle, or None when unusable.
+
+    Manifest binaries are validated here rather than on write: a file whose
+    content does not match the depot/gid its name promises never reaches the
+    selection step, let alone depotcache.
+    """
+    import io
+    import zipfile
+    from smart_merge import ManifestItem, SourceBundle, parse_manifest_header
+
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(blob))
+    except Exception as exc:
+        logger.warning(f"DeckTools: source '{name}' is not a readable zip: {exc}")
+        return None
+
+    with archive:
+        entries = archive.namelist()
+
+        lua_names = [n for n in entries if re.fullmatch(r"\d+\.lua", _zip_basename(n))]
+        chosen = next((n for n in lua_names if _zip_basename(n) == f"{appid}.lua"), None)
+        if chosen is None and lua_names:
+            chosen = lua_names[0]
+        if not chosen:
+            logger.warning(f"DeckTools: source '{name}' has no numeric .lua ({len(entries)} entries)")
+            return None
+
+        try:
+            lua_text = archive.read(chosen).decode("utf-8", errors="replace")
+        except Exception as exc:
+            logger.warning(f"DeckTools: source '{name}' lua unreadable: {exc}")
+            return None
+
+        manifests = []
+        for entry in entries:
+            match = _MANIFEST_NAME_RE.match(_zip_basename(entry))
+            if not match:
+                continue
+            depot_id, gid = int(match.group(1)), match.group(2)
+            try:
+                data = archive.read(entry)
+            except Exception:
+                continue
+            meta = parse_manifest_header(data, depot_id, gid)
+            if meta is None:
+                logger.warning(
+                    f"DeckTools: source '{name}' shipped an invalid manifest {depot_id}_{gid}, dropping it"
+                )
+                continue
+            manifests.append(ManifestItem(
+                depot=meta.depot, gid=meta.gid, data=data,
+                creation_time=meta.creation_time,
+                priority=index, source_index=index, source_name=name,
+            ))
+
+    return SourceBundle(name=name, index=index, priority=index,
+                        lua_text=lua_text, manifests=manifests)
+
+
+async def _fetch_source(appid: int, api: dict, index: int):
+    """Fetch one API and return (SourceBundle | None, status_dict)."""
+    name = api.get("name", "Unknown")
+    status = {"name": name, "status": "error", "bytes": 0, "error": ""}
+
+    try:
+        url, headers, success_code, unavailable_code = _build_source_request(api, appid)
+    except Exception as exc:
+        status["error"] = str(exc)
+        return None, status
+
+    client = await ensure_http_client("download")
+    logger.info(f"DeckTools: [{index}] fetching source '{name}'")
+
+    try:
+        resp = await client.get(url, headers=headers, follow_redirects=True,
+                                timeout=_SOURCE_FETCH_TIMEOUT)
+        code = resp.status_code
+        if code == unavailable_code:
+            status["status"] = "missing"
+            logger.info(f"DeckTools: source '{name}' does not have {appid} ({code})")
+            return None, status
+        if code != success_code:
+            status["error"] = f"HTTP {code}"
+            if "ryuu.lol" in url and code in (401, 403):
+                status["status"] = "unauthorized"
+                logger.warning(f"DeckTools: Ryuu access denied ({code}). Check if cookie expired.")
+            logger.info(f"DeckTools: source '{name}' returned {code}")
+            return None, status
+
+        blob = resp.content
+        status["bytes"] = len(blob)
+
+        if not _looks_like_zip(blob):
+            preview = blob[:100].decode("utf-8", errors="ignore")
+            if "Login required" in preview or "Sign in" in preview:
+                status["status"] = "unauthorized"
+                status["error"] = "login required"
+                logger.error("DeckTools: Ryuu site asked for login. Cookie is invalid or expired.")
+            else:
+                status["error"] = "not a zip"
+                logger.warning(f"DeckTools: source '{name}' returned non-zip ({len(blob)} bytes)")
+            return None, status
+
+        bundle = _bundle_from_zip(appid, name, index, blob)
+        if bundle is None:
+            status["error"] = "no usable lua"
+            return None, status
+
+        status["status"] = "ok"
+        return bundle, status
+
+    except Exception as exc:
+        status["error"] = str(exc)
+        logger.warning(f"DeckTools: source '{name}' failed: {exc}")
+        return None, status
+
+
+async def _collect_sources(appid: int, apis: list) -> tuple[list, list]:
+    """Fetch every enabled API in parallel. Returns (bundles, per-source status)."""
+    results = await asyncio.gather(
+        *(_fetch_source(appid, api, index) for index, api in enumerate(apis)),
+        return_exceptions=True,
+    )
+
+    bundles, statuses = [], []
+    for index, item in enumerate(results):
+        if isinstance(item, BaseException):
+            statuses.append({
+                "name": apis[index].get("name", "Unknown"),
+                "status": "error", "bytes": 0, "error": str(item),
+            })
+            continue
+        bundle, status = item
+        statuses.append(status)
+        if bundle is not None:
+            bundles.append(bundle)
+
+    # Preserve api.json order: it is the merge priority, not arrival order.
+    bundles.sort(key=lambda b: b.index)
+    return bundles, statuses
+
+
+async def _fetch_depot_info(appid: int) -> dict:
+    """Depot map from the SteamCMD API, or empty when unavailable.
+
+    Upstream parses the binary appinfo.vdf for this; the SteamCMD API hands the
+    same fields over as JSON and we already depend on it elsewhere.
+    """
+    from smart_merge import depot_info_from_steamcmd
+    try:
+        client = await ensure_http_client("DepotInfo")
+        resp = await client.get(f"https://api.steamcmd.net/v1/info/{appid}", timeout=10)
+        if resp.status_code != 200:
+            return {}
+        payload = resp.json()
+        if payload.get("status") != "success":
+            return {}
+        return depot_info_from_steamcmd(appid, payload)
+    except Exception as exc:
+        logger.warning(f"DeckTools: could not fetch depot info for {appid}: {exc}")
+        return {}
+
+
+def _install_merged_lua(appid: int, evaluation, selected: dict) -> str:
+    """Write the selected manifests into depotcache and the merged lua on disk.
+
+    Mirrors what ``_process_and_install_lua`` does for a single zip, but the
+    content comes from the merge instead of one source's archive.
+    """
+    from smart_merge import emit_lua, manifest_references
+
+    base_path = detect_steam_install_path() or ""
+    depotcache_dir = os.path.join(base_path, "depotcache")
+    target_dir = os.path.join(base_path, "config", "stplug-in")
+    os.makedirs(depotcache_dir, exist_ok=True)
+    os.makedirs(target_dir, exist_ok=True)
+
+    for depot, item in selected.items():
+        if not item.data:
+            continue
+        out_path = os.path.join(depotcache_dir, f"{depot}_{item.gid}.manifest")
+        tmp_path = f"{out_path}.tmp"
+        with open(tmp_path, "wb") as handle:
+            handle.write(item.data)
+        os.replace(tmp_path, out_path)
+        logger.info(f"DeckTools: wrote manifest {depot}_{item.gid} (from {item.source_name})")
+
+    lua_text = emit_lua(appid, evaluation.result)
+
+    # setManifestid pins the version and makes Steam show an "Update" button, so
+    # they go in commented — the pin still survives for _parse_lua_depots, which
+    # reads commented lines on purpose.
+    manifest_ids = {depot: item.gid for depot, item in selected.items()}
+    # Depots a source referenced in its .lua without shipping the binary still
+    # need their manifest id, or _parse_lua_depots drops them from the download
+    # (the single-source flow kept every setManifestid line it received).
+    for depot, gid in manifest_references(evaluation.sources,
+                                          evaluation.current_gids).items():
+        manifest_ids.setdefault(depot, gid)
+    manifest_lines = "".join(
+        f'--setManifestid({depot},"{gid}",0)\n'
+        for depot, gid in sorted(manifest_ids.items())
+    )
+    lua_text = lua_text + manifest_lines
+
+    dest_file = os.path.join(target_dir, f"{appid}.lua")
+    tmp_file = f"{dest_file}.tmp"
+    with open(tmp_file, "w", encoding="utf-8") as handle:
+        handle.write(lua_text)
+    os.replace(tmp_file, dest_file)
+    logger.info(f"DeckTools: installed merged lua -> {dest_file}")
+    return dest_file
+
+
+async def _finalize_install(appid: int, target_library_path: str, source_label: str) -> None:
+    """Everything that happens once the .lua is on disk.
+
+    SLSsteam config, the DepotDownloaderMod run, the ACF, the Proton forcing
+    and the update snapshot. Shared by the merged path and the legacy
+    single-source path so the two can never drift apart.
+    """
+    name = source_label
+    fetched_name = f"Unknown ({appid})"
+    try:
+        fetched_name = await fetch_app_name(appid) or fetched_name
+        _append_loaded_app(appid, fetched_name)
+        _log_appid_event(f"ADDED - {name}", appid, fetched_name)
+    except Exception:
+        pass
+
+    # Auto-configure SLSsteam so the game appears in Steam library
+    _set_download_state(appid, {"status": "configuring"})
+    try:
+        from slssteam_ops import add_game_token, add_game_dlcs, add_to_additional_apps, write_depot_decryption_keys
+        r0 = add_to_additional_apps(appid)
+        logger.info(f"DeckTools: SLSsteam add_to_additional_apps({appid}): {r0}")
+        r2 = add_game_token(appid)
+        logger.info(f"DeckTools: SLSsteam add_game_token({appid}): {r2}")
+
+        # Write DecryptionKey entries from the installed lua into config.vdf
+        # so Steam can decrypt the depot without needing SLSsteam injected
+        try:
+            lua_path_now = _get_download_state(appid).get("installedPath", "")
+            if not lua_path_now:
+                _steam_base = detect_steam_install_path()
+                lua_path_now = os.path.join(_steam_base or "", "config", "stplug-in", f"{appid}.lua")
+            if os.path.exists(lua_path_now):
+                import re as _re
+                with open(lua_path_now, "r", encoding="utf-8") as _lf:
+                    _lua = _lf.read()
+                _depot_keys = {}
+                for _m in _re.finditer(r'addappid\(\s*(\d+)\s*,\s*\d+\s*,\s*"([0-9a-fA-F]{64})"', _lua):
+                    _depot_keys[_m.group(1)] = _m.group(2)
+                if _depot_keys:
+                    _dk_result = write_depot_decryption_keys(_depot_keys)
+                    logger.info(f"DeckTools: write_depot_decryption_keys: {_dk_result}")
+        except Exception as _dk_exc:
+            logger.warning(f"DeckTools: DecryptionKey write failed: {_dk_exc}")
+
+        r3 = await add_game_dlcs(appid)
+        logger.info(f"DeckTools: SLSsteam add_game_dlcs({appid}): {r3}")
+    except Exception as sls_exc:
+        logger.warning(f"DeckTools: SLSsteam config partial: {sls_exc}")
+
+    # Download actual game files via DepotDownloader
+    if _is_download_cancelled(appid):
+        raise RuntimeError("cancelled")
+
+    _set_download_state(appid, {"status": "depot_download", "depotProgress": "Preparing..."})
+    try:
+        lua_path = _get_download_state(appid).get("installedPath", "")
+        if not lua_path:
+            steam_base = detect_steam_install_path()
+            lua_path = os.path.join(steam_base or "", "config", "stplug-in", f"{appid}.lua")
+
+        depots = _parse_lua_depots(lua_path) if os.path.exists(lua_path) else []
+        if depots:
+            install_dir = await _determine_install_dir(appid, fetched_name, target_library_path)
+            logger.info(f"DeckTools: Starting depot download - {len(depots)} depot(s) -> {install_dir}")
+            await _run_depot_download(appid, depots, install_dir)
+
+            if _is_download_cancelled(appid):
+                raise RuntimeError("cancelled")
+
+            # Check if depot download failed
+            cur_state = _get_download_state(appid)
+            if cur_state.get("status") == "failed":
+                return
+
+            # Create/overwrite appmanifest so Steam recognizes the game as installed
+            try:
+                _create_or_update_appmanifest(appid, install_dir, depots, fetched_name, target_library_path)
+            except Exception as acf_exc:
+                logger.warning(f"DeckTools: appmanifest update error: {acf_exc}")
+
+            # If no Linux depot was available, force Proton so Steam
+            # doesn't refuse to launch the Windows executable
+            if not _get_download_state(appid).get("hasLinuxDepot", False):
+                try:
+                    from steam_utils import set_compat_tool_for_app
+                    if set_compat_tool_for_app(appid):
+                        logger.info(f"DeckTools: Forced proton_experimental for {appid} (Windows-only depot)")
+                    else:
+                        logger.warning(f"DeckTools: Could not set compat tool for {appid}")
+                except Exception as proton_exc:
+                    logger.warning(f"DeckTools: set_compat_tool error: {proton_exc}")
+
+            # Re-verify SLSsteam config after all game files are in place.
+            # Avoids the race condition where Steam restarts before SLSsteam
+            # has processed the lua, causing the game to fail to launch.
+            try:
+                from slssteam_ops import reconfigure_slssteam
+                await reconfigure_slssteam(appid)
+                logger.info(f"DeckTools: SLSsteam config re-verified for {appid}")
+            except Exception as reconf_exc:
+                logger.warning(f"DeckTools: SLSsteam re-verify failed: {reconf_exc}")
+        else:
+            logger.info(f"DeckTools: No depots found in lua for {appid}, skipping game file download")
+    except RuntimeError:
+        raise
+    except Exception as depot_exc:
+        logger.warning(f"DeckTools: Depot download error: {depot_exc}")
+        _set_download_state(appid, {"status": "failed", "error": f"Game download failed: {depot_exc}"})
+        return
+
+    # Save depot snapshot for update checking.
+    # Use exact manifest IDs from the API response (what DDM was told to download).
+    # Scanning depotcache with a numeric tiebreak is unreliable because Steam
+    # manifest GIDs are content hashes, not sequential version numbers.
+    try:
+        from api_manifest import _depot_snapshot_path
+        snap_manifests = {str(d["depot"]): str(d["manifest"]) for d in depots if d.get("manifest")}
+        if snap_manifests:
+            import json as _json
+            snap_path = _depot_snapshot_path(appid)
+            with open(snap_path, "w", encoding="utf-8") as _sf:
+                _json.dump({"appid": appid, "manifests": snap_manifests}, _sf)
+            logger.info(f"DeckTools: Saved depot snapshot for {appid} ({len(snap_manifests)} depots)")
+    except Exception as snap_exc:
+        logger.warning(f"DeckTools: depot snapshot save error: {snap_exc}")
+
+    _set_download_state(appid, {"status": "done", "success": True, "api": name})
+    return
+
+# ---------------------------------------------------------------------------
 # Main download flow (async)
 # ---------------------------------------------------------------------------
 
 async def _download_zip_for_app(appid: int, target_library_path: str = "") -> None:
-    """Download manifest zip from enabled APIs and install."""
-    client = await ensure_http_client("download")
+    """Add a game, aggregating every enabled source before installing.
+
+    Each source is fetched in parallel and its .lua merged with the others, so
+    a game whose decryption key lives on one API and whose manifest lives on
+    another still installs. Falls back to the historical first-success walk
+    when the merge cannot produce something installable.
+    """
     apis = load_api_manifest()
     if not apis:
         _set_download_state(appid, {"status": "failed", "error": "No APIs available"})
+        return
+
+    if not _smart_sources_enabled():
+        await _download_zip_legacy(appid, target_library_path)
+        return
+
+    # A configured ACCELA/Bifrost launcher is handed the source zip itself
+    # (see _process_and_install_lua). The merge has no single zip to hand
+    # over, so those users keep the single-source flow.
+    launcher_bin = _load_launcher_path()
+    if launcher_bin and os.path.exists(launcher_bin) and not launcher_bin.endswith(".AppImage"):
+        logger.info("DeckTools: external launcher configured; using single-source flow")
+        await _download_zip_legacy(appid, target_library_path)
+        return
+
+    _set_download_state(appid, {
+        "status": "aggregating", "currentApi": None,
+        "bytesRead": 0, "totalBytes": 0, "sources": [], "contributors": [],
+    })
+
+    try:
+        bundles, statuses = await _collect_sources(appid, apis)
+    except Exception as exc:
+        logger.warning(f"DeckTools: source aggregation failed ({exc}); falling back")
+        await _download_zip_legacy(appid, target_library_path)
+        return
+
+    _set_download_state(appid, {
+        "sources": statuses,
+        "bytesRead": sum(s.get("bytes", 0) for s in statuses),
+    })
+
+    if _is_download_cancelled(appid):
+        return
+
+    if not bundles:
+        # Nothing came back at all — the legacy walk cannot do better, and its
+        # error message would be less informative than the per-source list.
+        unauthorized = [s["name"] for s in statuses if s.get("status") == "unauthorized"]
+        error = ("Source authentication failed: " + ", ".join(unauthorized)
+                 if unauthorized else "Not available on any API")
+        _set_download_state(appid, {"status": "failed", "error": error})
+        return
+
+    from smart_merge import evaluate, select_preferred_items
+
+    depots = await _fetch_depot_info(appid)
+    evaluation = evaluate(appid, bundles, depots)
+
+    if not evaluation.usable:
+        logger.warning(
+            f"DeckTools: merge for {appid} unusable ({evaluation.reason}); "
+            f"falling back to first-success"
+        )
+        await _download_zip_legacy(appid, target_library_path,
+                                   merge_reason=evaluation.reason)
+        return
+
+    all_manifests = [item for bundle in bundles for item in bundle.manifests]
+    selected = select_preferred_items(all_manifests, evaluation.current_gids)
+
+    logger.info(
+        f"DeckTools: merged {appid} from {len(bundles)} source(s) "
+        f"[{', '.join(evaluation.result.contributors)}] — "
+        f"{len(evaluation.result.keys)} key(s), {len(selected)} manifest(s), "
+        f"{len(evaluation.result.conflicts)} conflict(s)"
+    )
+
+    _set_download_state(appid, {
+        "status": "processing",
+        "contributors": list(evaluation.result.contributors),
+        "conflicts": len(evaluation.result.conflicts),
+    })
+
+    try:
+        loop = asyncio.get_running_loop()
+        dest_file = await loop.run_in_executor(
+            None, _install_merged_lua, appid, evaluation, selected
+        )
+        _set_download_state(appid, {"installedPath": dest_file})
+
+        lua_text, has_linux_depot = await _enrich_lua_with_linux_depot(
+            appid, read_text(dest_file)
+        )
+        write_text(dest_file, lua_text)
+        _set_download_state(appid, {"hasLinuxDepot": has_linux_depot})
+    except Exception as exc:
+        logger.warning(f"DeckTools: merged install failed ({exc}); falling back")
+        await _download_zip_legacy(appid, target_library_path)
+        return
+
+    if _is_download_cancelled(appid):
+        return
+
+    label = ", ".join(evaluation.result.contributors) or "merged"
+    try:
+        await _finalize_install(appid, target_library_path, label)
+    except RuntimeError as exc:
+        if str(exc) != "cancelled":
+            logger.warning(f"DeckTools: merged install for {appid} failed: {exc}")
+            _set_download_state(appid, {"status": "failed", "error": str(exc)})
+    except Exception as exc:
+        logger.warning(f"DeckTools: merged install for {appid} failed: {exc}")
+        _set_download_state(appid, {"status": "failed", "error": str(exc)})
+
+
+async def _download_zip_legacy(
+    appid: int,
+    target_library_path: str = "",
+    merge_reason: str = "",
+) -> None:
+    """Historical first-success walk: install the first source that answers.
+
+    Kept as the fallback for when aggregation produces nothing installable, and
+    as the whole flow when the user turns smart sources off.
+    """
+    client = await ensure_http_client("download")
+    apis = load_api_manifest()
+    if not apis:
+        error = f"merge_failed:{merge_reason}" if merge_reason else "No APIs available"
+        _set_download_state(appid, {"status": "failed", "error": error})
         return
 
     dest_root = ensure_temp_download_dir()
@@ -2030,125 +2589,7 @@ async def _download_zip_for_app(appid: int, target_library_path: str = "") -> No
                     if _is_download_cancelled(appid):
                         raise RuntimeError("cancelled")
 
-                    try:
-                        fetched_name = await fetch_app_name(appid) or f"Unknown ({appid})"
-                        _append_loaded_app(appid, fetched_name)
-                        _log_appid_event(f"ADDED - {name}", appid, fetched_name)
-                    except Exception:
-                        pass
-
-                    # Auto-configure SLSsteam so the game appears in Steam library
-                    _set_download_state(appid, {"status": "configuring"})
-                    try:
-                        from slssteam_ops import add_game_token, add_game_dlcs, add_to_additional_apps, write_depot_decryption_keys
-                        r0 = add_to_additional_apps(appid)
-                        logger.info(f"DeckTools: SLSsteam add_to_additional_apps({appid}): {r0}")
-                        r2 = add_game_token(appid)
-                        logger.info(f"DeckTools: SLSsteam add_game_token({appid}): {r2}")
-
-                        # Write DecryptionKey entries from the installed lua into config.vdf
-                        # so Steam can decrypt the depot without needing SLSsteam injected
-                        try:
-                            lua_path_now = _get_download_state(appid).get("installedPath", "")
-                            if not lua_path_now:
-                                _steam_base = detect_steam_install_path()
-                                lua_path_now = os.path.join(_steam_base or "", "config", "stplug-in", f"{appid}.lua")
-                            if os.path.exists(lua_path_now):
-                                import re as _re
-                                with open(lua_path_now, "r", encoding="utf-8") as _lf:
-                                    _lua = _lf.read()
-                                _depot_keys = {}
-                                for _m in _re.finditer(r'addappid\(\s*(\d+)\s*,\s*\d+\s*,\s*"([0-9a-fA-F]{64})"', _lua):
-                                    _depot_keys[_m.group(1)] = _m.group(2)
-                                if _depot_keys:
-                                    _dk_result = write_depot_decryption_keys(_depot_keys)
-                                    logger.info(f"DeckTools: write_depot_decryption_keys: {_dk_result}")
-                        except Exception as _dk_exc:
-                            logger.warning(f"DeckTools: DecryptionKey write failed: {_dk_exc}")
-
-                        r3 = await add_game_dlcs(appid)
-                        logger.info(f"DeckTools: SLSsteam add_game_dlcs({appid}): {r3}")
-                    except Exception as sls_exc:
-                        logger.warning(f"DeckTools: SLSsteam config partial: {sls_exc}")
-
-                    # Download actual game files via DepotDownloader
-                    if _is_download_cancelled(appid):
-                        raise RuntimeError("cancelled")
-
-                    _set_download_state(appid, {"status": "depot_download", "depotProgress": "Preparing..."})
-                    try:
-                        lua_path = _get_download_state(appid).get("installedPath", "")
-                        if not lua_path:
-                            steam_base = detect_steam_install_path()
-                            lua_path = os.path.join(steam_base or "", "config", "stplug-in", f"{appid}.lua")
-
-                        depots = _parse_lua_depots(lua_path) if os.path.exists(lua_path) else []
-                        if depots:
-                            install_dir = await _determine_install_dir(appid, fetched_name, target_library_path)
-                            logger.info(f"DeckTools: Starting depot download - {len(depots)} depot(s) -> {install_dir}")
-                            await _run_depot_download(appid, depots, install_dir)
-
-                            if _is_download_cancelled(appid):
-                                raise RuntimeError("cancelled")
-
-                            # Check if depot download failed
-                            cur_state = _get_download_state(appid)
-                            if cur_state.get("status") == "failed":
-                                return
-
-                            # Create/overwrite appmanifest so Steam recognizes the game as installed
-                            try:
-                                _create_or_update_appmanifest(appid, install_dir, depots, fetched_name, target_library_path)
-                            except Exception as acf_exc:
-                                logger.warning(f"DeckTools: appmanifest update error: {acf_exc}")
-
-                            # If no Linux depot was available, force Proton so Steam
-                            # doesn't refuse to launch the Windows executable
-                            if not _get_download_state(appid).get("hasLinuxDepot", False):
-                                try:
-                                    from steam_utils import set_compat_tool_for_app
-                                    if set_compat_tool_for_app(appid):
-                                        logger.info(f"DeckTools: Forced proton_experimental for {appid} (Windows-only depot)")
-                                    else:
-                                        logger.warning(f"DeckTools: Could not set compat tool for {appid}")
-                                except Exception as proton_exc:
-                                    logger.warning(f"DeckTools: set_compat_tool error: {proton_exc}")
-
-                            # Re-verify SLSsteam config after all game files are in place.
-                            # Avoids the race condition where Steam restarts before SLSsteam
-                            # has processed the lua, causing the game to fail to launch.
-                            try:
-                                from slssteam_ops import reconfigure_slssteam
-                                await reconfigure_slssteam(appid)
-                                logger.info(f"DeckTools: SLSsteam config re-verified for {appid}")
-                            except Exception as reconf_exc:
-                                logger.warning(f"DeckTools: SLSsteam re-verify failed: {reconf_exc}")
-                        else:
-                            logger.info(f"DeckTools: No depots found in lua for {appid}, skipping game file download")
-                    except RuntimeError:
-                        raise
-                    except Exception as depot_exc:
-                        logger.warning(f"DeckTools: Depot download error: {depot_exc}")
-                        _set_download_state(appid, {"status": "failed", "error": f"Game download failed: {depot_exc}"})
-                        return
-
-                    # Save depot snapshot for update checking.
-                    # Use exact manifest IDs from the API response (what DDM was told to download).
-                    # Scanning depotcache with a numeric tiebreak is unreliable because Steam
-                    # manifest GIDs are content hashes, not sequential version numbers.
-                    try:
-                        from api_manifest import _depot_snapshot_path
-                        snap_manifests = {str(d["depot"]): str(d["manifest"]) for d in depots if d.get("manifest")}
-                        if snap_manifests:
-                            import json as _json
-                            snap_path = _depot_snapshot_path(appid)
-                            with open(snap_path, "w", encoding="utf-8") as _sf:
-                                _json.dump({"appid": appid, "manifests": snap_manifests}, _sf)
-                            logger.info(f"DeckTools: Saved depot snapshot for {appid} ({len(snap_manifests)} depots)")
-                    except Exception as snap_exc:
-                        logger.warning(f"DeckTools: depot snapshot save error: {snap_exc}")
-
-                    _set_download_state(appid, {"status": "done", "success": True, "api": name})
+                    await _finalize_install(appid, target_library_path, name)
                     return
                 except Exception as install_exc:
                     if isinstance(install_exc, RuntimeError) and str(install_exc) == "cancelled":
@@ -2180,7 +2621,10 @@ async def _download_zip_for_app(appid: int, target_library_path: str = "") -> No
             logger.warning(f"DeckTools: API '{name}' failed: {err}")
             continue
 
-    _set_download_state(appid, {"status": "failed", "error": "Not available on any API"})
+    # When we got here after an unusable merge, report why the merge failed:
+    # "no base key" is actionable, "not available" is not.
+    error = f"merge_failed:{merge_reason}" if merge_reason else "Not available on any API"
+    _set_download_state(appid, {"status": "failed", "error": error})
 
 
 async def start_download(appid: int, target_library_path: str = "") -> dict:

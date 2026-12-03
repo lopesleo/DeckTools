@@ -146,7 +146,16 @@ const strings: Record<Lang, Record<string, string>> = {
     // Download status
     statusDownloading: "Downloading...",
     statusChecking: "Checking",
+    statusAggregating: "Querying all sources...",
     statusProcessing: "Processing manifest...",
+    sourceUnauthorized: "sign-in required",
+    mergedFrom: "Merged from: {0}",
+    smartSources: "Combine all sources",
+    smartSourcesDesc:
+      "Query every enabled source and merge the results. Turn off to stop at the first source that answers.",
+    mergeFailedNoLua: "No source returned usable manifest data",
+    mergeFailedWrongApp: "Sources answered, but none of them covers this AppID",
+    mergeFailedNoBaseKey: "No source has the decryption key for this game's main depot",
     statusConfiguring: "Configuring SLSsteam...",
     statusDownloadingGame: "Downloading game",
     statusDownloadingGameFiles: "Downloading game files...",
@@ -405,7 +414,16 @@ const strings: Record<Lang, Record<string, string>> = {
     // Download status
     statusDownloading: "Baixando...",
     statusChecking: "Verificando",
+    statusAggregating: "Consultando todas as fontes...",
     statusProcessing: "Processando manifesto...",
+    sourceUnauthorized: "precisa de login",
+    mergedFrom: "Combinado de: {0}",
+    smartSources: "Combinar todas as fontes",
+    smartSourcesDesc:
+      "Consulta todas as fontes habilitadas e mescla os resultados. Desligue para parar na primeira fonte que responder.",
+    mergeFailedNoLua: "Nenhuma fonte retornou dados de manifesto utilizáveis",
+    mergeFailedWrongApp: "As fontes responderam, mas nenhuma cobre esse AppID",
+    mergeFailedNoBaseKey: "Nenhuma fonte tem a chave de descriptografia do depot principal do jogo",
     statusConfiguring: "Configurando SLSsteam...",
     statusDownloadingGame: "Baixando jogo",
     statusDownloadingGameFiles: "Baixando arquivos do jogo...",
@@ -569,6 +587,30 @@ function translate(key: string, ...args: (string | number)[]): string {
     s = s.replace(`{${i}}`, String(arg));
   });
   return s;
+}
+
+const MERGE_FAILURE_KEYS: Record<string, string> = {
+  no_usable_game_lua: "mergeFailedNoLua",
+  wrong_app: "mergeFailedWrongApp",
+  no_usable_base_key: "mergeFailedNoBaseKey",
+};
+
+/**
+ * Turn a backend download error into something a user can act on.
+ * The aggregation path reports "merge_failed:<reason>"; anything else is
+ * already human-readable and passes through untouched.
+ */
+export function formatDownloadError(
+  t: (key: string, ...args: (string | number)[]) => string,
+  error: string,
+  fallbackKey = "downloadFailed",
+): string {
+  if (!error) return t(fallbackKey);
+  if (error.startsWith("merge_failed:")) {
+    const key = MERGE_FAILURE_KEYS[error.slice("merge_failed:".length)];
+    if (key) return t(key);
+  }
+  return error;
 }
 
 /** React hook — returns a t() function that re-renders the component on language change. */

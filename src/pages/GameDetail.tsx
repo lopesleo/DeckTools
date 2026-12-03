@@ -53,7 +53,7 @@ import {
   runSteamless,
   getSteamlessStatus,
 } from "../api";
-import { useT } from "../i18n";
+import { useT, formatDownloadError } from "../i18n";
 import { showLibraryPicker } from "../components/LibraryPickerModal";
 
 interface GameDetailProps {
@@ -212,7 +212,8 @@ export function GameDetail({ appid }: GameDetailProps) {
           setUpdateStatus(null);
           toast(t("toastDownloadComplete"), gameName);
         } else if (status.state.status === "failed") {
-          toast(t("toastDownloadFailed"), status.state.error || gameName, 5000);
+          toast(t("toastDownloadFailed"),
+            formatDownloadError(t, status.state.error, "") || gameName, 5000);
         }
       }
     }, 1000);
@@ -700,18 +701,41 @@ export function GameDetail({ appid }: GameDetailProps) {
                     {downloadState.currentApi && `API: ${downloadState.currentApi}`}
                     {" — "}
                     {downloadState.status === "downloading" ? t("statusDownloading")
-                      : downloadState.status === "processing" ? t("statusProcessing")
-                        : downloadState.status === "configuring" ? t("statusConfiguring")
-                          : downloadState.status === "installing" ? t("statusInstalling")
-                            : downloadState.status === "queued" ? t("statusQueued")
-                              : downloadState.status === "checking" ? `${t("statusChecking")} ${downloadState.currentApi || ""}...`
-                                : downloadState.status}
+                      : downloadState.status === "aggregating" ? t("statusAggregating")
+                        : downloadState.status === "processing" ? t("statusProcessing")
+                          : downloadState.status === "configuring" ? t("statusConfiguring")
+                            : downloadState.status === "installing" ? t("statusInstalling")
+                              : downloadState.status === "queued" ? t("statusQueued")
+                                : downloadState.status === "checking" ? `${t("statusChecking")} ${downloadState.currentApi || ""}...`
+                                  : downloadState.status}
                     {downloadState.speed > 0 &&
                       ` — ${formatSpeed(downloadState.speed)}`}
                   </>)
                 }
               </div>
             </PanelSectionRow>
+            {Array.isArray(downloadState.sources) && downloadState.sources.length > 0 && (
+              <PanelSectionRow>
+                <div style={{ fontSize: "11px", color: "#8b929a" }}>
+                  {downloadState.sources.map((s: any) => (
+                    <div key={s.name}>
+                      {s.status === "ok" ? "✓" : s.status === "missing" ? "—" : "✕"}{" "}
+                      {s.name}
+                      {s.status === "unauthorized" && ` (${t("sourceUnauthorized")})`}
+                      {s.status === "error" && s.error && ` (${s.error})`}
+                    </div>
+                  ))}
+                </div>
+              </PanelSectionRow>
+            )}
+            {Array.isArray(downloadState.contributors) &&
+              downloadState.contributors.length > 0 && (
+                <PanelSectionRow>
+                  <div style={{ fontSize: "11px", color: "#8bca68" }}>
+                    {t("mergedFrom", downloadState.contributors.join(", "))}
+                  </div>
+                </PanelSectionRow>
+              )}
             {downloadState.status === "depot_download" && downloadState.depotPercent > 0 ? (
               <PanelSectionRow>
                 <ProgressBar
@@ -774,7 +798,7 @@ export function GameDetail({ appid }: GameDetailProps) {
         {downloadState?.status === "failed" && (
           <PanelSectionRow>
             <div style={{ color: "#ff4444", fontSize: "12px" }}>
-              {downloadState.error || t("downloadFailed")}
+              {formatDownloadError(t, downloadState.error)}
             </div>
           </PanelSectionRow>
         )}

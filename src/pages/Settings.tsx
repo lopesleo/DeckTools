@@ -24,6 +24,8 @@ import {
   restartSteam,
   checkSlssteamHashStatus,
   repairSlssteamHeadcrab,
+  getSmartSources,
+  setSmartSources,
 } from "../api";
 import { useT, getLanguage, setLanguage } from "../i18n";
 
@@ -39,6 +41,7 @@ export function Settings() {
   const [unknownHash, setUnknownHash] = useState(false);
   const [lang, setLang] = useState(getLanguage());
   const [libraries, setLibraries] = useState<any[]>([]);
+  const [smartSources, setSmartSourcesState] = useState(true);
 
   const toast = (title: string, body?: string, duration = 3000) =>
     toaster.toast({ title, body: body || "", duration });
@@ -69,9 +72,21 @@ export function Settings() {
 
       const libResult = await getSteamLibraries();
       if (libResult.success && libResult.libraries) setLibraries(libResult.libraries);
+
+      const smartResult = await getSmartSources();
+      if (smartResult.success) setSmartSourcesState(smartResult.enabled);
     };
     load();
   }, []);
+
+  const handleToggleSmartSources = async (enabled: boolean) => {
+    setSmartSourcesState(enabled);
+    const result = await setSmartSources(enabled);
+    if (!result.success) {
+      setSmartSourcesState(!enabled);
+      toast(t("toastError"), result.error || "", 4000);
+    }
+  };
 
   const handleSaveCookie = async () => {
     const result = await saveRyuCookie(ryuCookie);
@@ -177,6 +192,14 @@ export function Settings() {
       </PanelSection>
 
       <PanelSection title={t("apis")}>
+        <PanelSectionRow>
+          <ToggleField
+            label={t("smartSources")}
+            description={t("smartSourcesDesc")}
+            checked={smartSources}
+            onChange={handleToggleSmartSources}
+          />
+        </PanelSectionRow>
         <PanelSectionRow>
           <ButtonItem layout="below" onClick={handleUpdateApis}>
             {t("updateFreeApis")}
