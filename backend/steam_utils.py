@@ -7,7 +7,7 @@ import re
 import subprocess
 from typing import Dict, Optional
 
-from paths import find_steam_root
+from paths import find_steam_root, user_path
 
 try:
     import decky  # type: ignore
@@ -20,8 +20,8 @@ _STEAM_INSTALL_PATH: Optional[str] = None
 
 # Well-known Linux Steam paths (same priority as paths.py)
 _LINUX_STEAM_PATHS = [
-    "/home/deck/.local/share/Steam",
-    "/home/deck/.steam/steam",
+    user_path(".local/share/Steam"),
+    user_path(".steam/steam"),
     os.path.expanduser("~/.steam/steam"),
     os.path.expanduser("~/.local/share/Steam"),
     "/opt/steam/steam",

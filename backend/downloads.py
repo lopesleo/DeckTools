@@ -25,7 +25,7 @@ from config import (
     GAMES_DB_URL,
 )
 from http_client import ensure_http_client
-from paths import backend_path, data_path, get_plugin_dir
+from paths import backend_path, data_path, get_plugin_dir, user_owner, user_path
 from steam_utils import detect_steam_install_path, has_lua_for_app
 from utils import ensure_temp_download_dir, read_text, write_text
 
@@ -219,7 +219,7 @@ def _get_installed_size_bytes(appid: int) -> int:
     try:
         from steam_utils import detect_steam_install_path, get_steam_libraries
         libraries = get_steam_libraries()
-        steam_path = detect_steam_install_path() or "/home/deck/.local/share/Steam"
+        steam_path = detect_steam_install_path() or user_path(".local/share/Steam")
         if not libraries:
             libraries = [{"path": steam_path}]
 
@@ -644,9 +644,9 @@ async def _process_and_install_lua(appid: int, zip_path: str) -> None:
 
 def _load_launcher_path() -> str:
     default_path = os.path.expanduser("~/.local/share/Bifrost/bin/Bifrost")
-    # Also check /home/deck path for Steam Deck root context
-    deck_default = "/home/deck/.local/share/Bifrost/bin/Bifrost"
-    accela_appimage = "/home/deck/.local/share/ACCELA/ACCELA.AppImage"
+    # Also check the desktop user's home (Decky runs as root, so ~ is /root)
+    deck_default = user_path(".local/share/Bifrost/bin/Bifrost")
+    accela_appimage = user_path(".local/share/ACCELA/ACCELA.AppImage")
     try:
         path_file = data_path("launcher_path.txt")
         if os.path.exists(path_file):
@@ -694,7 +694,7 @@ async def _determine_install_dir(appid: int, game_name: str, target_library_path
     """
     steam_path = detect_steam_install_path()
     if not steam_path:
-        steam_path = "/home/deck/.local/share/Steam"
+        steam_path = user_path(".local/share/Steam")
 
     # Use target library if specified, otherwise default to primary Steam path
     library_base = target_library_path if target_library_path and os.path.isdir(target_library_path) else steam_path
@@ -750,30 +750,30 @@ async def _determine_install_dir(appid: int, game_name: str, target_library_path
 # ---------------------------------------------------------------------------
 
 # Persistent directory where DDM is cached after extraction
-_DDM_CACHE_DIR = "/home/deck/.local/share/DeckTools/deps"
+_DDM_CACHE_DIR = user_path(".local/share/DeckTools/deps")
 
 # DepotDownloaderMod executable search paths (self-contained build)
 _DDM_EXE_SEARCH_PATHS = [
     os.path.join(_DDM_CACHE_DIR, "DepotDownloaderMod"),
-    "/home/deck/.local/share/ACCELA/deps/DepotDownloaderMod",
+    user_path(".local/share/ACCELA/deps/DepotDownloaderMod"),
 ]
 
 # DepotDownloaderMod DLL search paths (framework-dependent build)
 _DDM_DLL_SEARCH_PATHS = [
     os.path.join(_DDM_CACHE_DIR, "DepotDownloaderMod.dll"),
-    "/home/deck/.local/share/ACCELA/deps/DepotDownloaderMod.dll",
+    user_path(".local/share/ACCELA/deps/DepotDownloaderMod.dll"),
 ]
 
 # Known locations where ACCELA AppImage may exist
 _ACCELA_APPIMAGE_CANDIDATES = [
-    "/home/deck/.local/share/ACCELA/ACCELA.AppImage",
+    user_path(".local/share/ACCELA/ACCELA.AppImage"),
     os.path.expanduser("~/.local/share/ACCELA/ACCELA.AppImage"),
 ]
 
 # dotnet binary search paths
 _DOTNET_SEARCH_PATHS = [
-    "/home/deck/.dotnet/dotnet",
-    "/home/deck/.local/share/dotnet/dotnet",
+    user_path(".dotnet/dotnet"),
+    user_path(".local/share/dotnet/dotnet"),
     os.path.expanduser("~/.dotnet/dotnet"),
     os.path.join(_DDM_CACHE_DIR, "dotnet", "dotnet"),
 ]
@@ -1343,7 +1343,7 @@ async def _run_depot_download(appid: int, depots: list[dict], install_dir: str) 
         return
 
     # Find manifest files in depotcache
-    steam_path = detect_steam_install_path() or "/home/deck/.local/share/Steam"
+    steam_path = detect_steam_install_path() or user_path(".local/share/Steam")
     depotcache_dir = os.path.join(steam_path, "depotcache")
 
     # Set up clean environment (remove Steam runtime vars that break dotnet)
@@ -1582,10 +1582,10 @@ async def _run_depot_download(appid: int, depots: list[dict], install_dir: str) 
     try:
         import subprocess
         subprocess.run(
-            ["chown", "-R", "deck:deck", install_dir],
+            ["chown", "-R", user_owner(), install_dir],
             timeout=120, capture_output=True,
         )
-        logger.info(f"DeckTools: Fixed ownership of {install_dir} to deck:deck")
+        logger.info(f"DeckTools: Fixed ownership of {install_dir} to {user_owner()}")
     except Exception as chown_exc:
         logger.warning(f"DeckTools: chown failed for {install_dir}: {chown_exc}")
 
@@ -1669,7 +1669,7 @@ def _create_or_update_appmanifest(appid: int, install_dir: str, depots: list[dic
 
     If target_library_path is given, the ACF is written to that library's steamapps/.
     """
-    steam_path = detect_steam_install_path() or "/home/deck/.local/share/Steam"
+    steam_path = detect_steam_install_path() or user_path(".local/share/Steam")
     library_base = target_library_path if target_library_path and os.path.isdir(target_library_path) else steam_path
     acf_path = os.path.join(library_base, "steamapps", f"appmanifest_{appid}.acf")
 
@@ -1783,7 +1783,7 @@ def _create_or_update_appmanifest(appid: int, install_dir: str, depots: list[dic
         os.replace(tmp_path, acf_path)
         try:
             import subprocess
-            subprocess.run(["chown", "deck:deck", acf_path], timeout=10, capture_output=True)
+            subprocess.run(["chown", user_owner(), acf_path], timeout=10, capture_output=True)
             # Make read-only so Steam cannot rewrite StateFlags/UpdateResult
             os.chmod(acf_path, 0o444)
         except Exception:
@@ -1819,7 +1819,7 @@ async def repair_appmanifest(appid: int) -> dict:
     except Exception:
         fetched_name = ""
 
-    main_steam_path = detect_steam_install_path() or "/home/deck/.local/share/Steam"
+    main_steam_path = detect_steam_install_path() or user_path(".local/share/Steam")
     if not libraries:
         libraries = [{"path": main_steam_path}]
 

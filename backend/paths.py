@@ -1,20 +1,115 @@
 """
 Platform detection and path resolution for DeckTools (Linux/SteamOS).
 
-Centralises all platform-specific logic. On Steam Deck, Decky runs as root
-so ~ expands to /root/. We include explicit /home/deck/ paths to handle this.
+Centralises all platform-specific logic. Decky runs as root, so ``~`` expands
+to /root/. The desktop user Steam runs as is resolved once by
+:func:`user_name` / :func:`user_home` — "deck" on a Steam Deck, but anything
+on Bazzite, a ROG Ally or another distro. Never hardcode /home/deck.
 """
 
 from __future__ import annotations
 
+import functools
 import os
-from typing import Optional
+from typing import Optional, Tuple
 
 try:
     import decky  # type: ignore
     _DECKY_AVAILABLE = True
 except ImportError:
     _DECKY_AVAILABLE = False
+
+
+# ---------------------------------------------------------------------------
+# Desktop user (the one Steam runs as)
+# ---------------------------------------------------------------------------
+
+_FALLBACK_USER = "deck"
+
+
+def _usable_user(name: Optional[str]) -> bool:
+    return bool(name) and name != "root"
+
+
+def _home_of(name: str) -> Optional[str]:
+    try:
+        import pwd
+        return pwd.getpwnam(name).pw_dir
+    except Exception:
+        return None
+
+
+def _user_with_steam() -> Optional[Tuple[str, str]]:
+    """First regular account whose home holds a Steam install."""
+    try:
+        import pwd
+        accounts = sorted(pwd.getpwall(), key=lambda entry: entry.pw_uid)
+    except Exception:
+        return None
+    for entry in accounts:
+        # Regular accounts only (1000..59999; 65534 is nobody). Filter by uid,
+        # not by path: Bazzite and other atomic distros use /var/home/<user>.
+        if not 1000 <= entry.pw_uid < 60000:
+            continue
+        for rel in (".local/share/Steam", ".steam/steam"):
+            if os.path.isdir(os.path.join(entry.pw_dir, rel)):
+                return entry.pw_name, entry.pw_dir
+    return None
+
+
+@functools.lru_cache(maxsize=1)
+def _resolve_user() -> Tuple[str, str]:
+    """(username, home) of the desktop user, resolved once per process.
+
+    Order: what Decky tells us, then sudo, then whoever owns a Steam install,
+    and only then the Steam Deck default.
+    """
+    candidates = []
+    if _DECKY_AVAILABLE:
+        candidates.append((getattr(decky, "DECKY_USER", ""),
+                           getattr(decky, "DECKY_USER_HOME", "")))
+    candidates.append((os.environ.get("DECKY_USER", ""),
+                       os.environ.get("DECKY_USER_HOME", "")))
+    candidates.append((os.environ.get("SUDO_USER", ""), ""))
+
+    for name, home in candidates:
+        if not _usable_user(name):
+            continue
+        home = home if home and home != "/root" else (_home_of(name) or "")
+        if home:
+            return name, home
+
+    found = _user_with_steam()
+    if found:
+        return found
+    return _FALLBACK_USER, _home_of(_FALLBACK_USER) or f"/home/{_FALLBACK_USER}"
+
+
+def user_name() -> str:
+    """Login name of the desktop user (e.g. "deck")."""
+    return _resolve_user()[0]
+
+
+def user_home() -> str:
+    """Home directory of the desktop user (e.g. "/home/deck")."""
+    return _resolve_user()[1]
+
+
+def user_path(relative: str = "") -> str:
+    """Absolute path under the desktop user's home."""
+    return os.path.join(user_home(), relative) if relative else user_home()
+
+
+def user_owner() -> str:
+    """``user:group`` for chown, using the user's primary group."""
+    name = user_name()
+    try:
+        import grp
+        import pwd
+        group = grp.getgrgid(pwd.getpwnam(name).pw_gid).gr_name
+    except Exception:
+        group = name
+    return f"{name}:{group}"
 
 
 # ---------------------------------------------------------------------------
@@ -57,10 +152,10 @@ def settings_dir() -> str:
 # Steam path resolution
 # ---------------------------------------------------------------------------
 
-# On Steam Deck (Decky runs as root), ~ is /root/ — we must list /home/deck/ first.
+# Decky runs as root, so ~ is /root/ — the desktop user's home must come first.
 _STEAM_PATHS = [
-    "/home/deck/.local/share/Steam",
-    "/home/deck/.steam/steam",
+    user_path(".local/share/Steam"),
+    user_path(".steam/steam"),
     os.path.expanduser("~/.steam/steam"),
     os.path.expanduser("~/.local/share/Steam"),
     "/opt/steam/steam",
@@ -98,8 +193,8 @@ def get_depotcache_dir(steam_root: Optional[str] = None) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 _SLSSTEAM_CANDIDATES = [
-    "/home/deck/.local/share/SLSsteam",
-    "/home/deck/SLSsteam",
+    user_path(".local/share/SLSsteam"),
+    user_path("SLSsteam"),
     os.path.expanduser("~/.local/share/SLSsteam"),
     os.path.expanduser("~/SLSsteam"),
     "/opt/SLSsteam",
@@ -110,15 +205,19 @@ def find_slssteam_root() -> str:
     for path in _SLSSTEAM_CANDIDATES:
         if os.path.isdir(path) and os.path.isfile(os.path.join(path, "SLSsteam.so")):
             return path
-    return os.path.expanduser("~/.local/share/SLSsteam")
+    # Not installed yet: point at where the installer puts it for the desktop
+    # user, not at root's home (Decky runs as root).
+    return user_path(".local/share/SLSsteam")
 
 
 def get_slssteam_config_dir() -> str:
-    # Try deck user first since Decky runs as root
-    deck_path = "/home/deck/.config/SLSsteam"
-    if os.path.isdir(deck_path):
-        return deck_path
-    return os.path.expanduser("~/.config/SLSsteam")
+    # SLSsteam reads its config from the desktop user's home, since Steam runs
+    # as that user. Root's copy is only honoured if it is the one that exists.
+    user_dir = user_path(".config/SLSsteam")
+    root_dir = os.path.expanduser("~/.config/SLSsteam")
+    if not os.path.isdir(user_dir) and os.path.isdir(root_dir):
+        return root_dir
+    return user_dir
 
 
 def get_slssteam_config_path() -> str:
@@ -137,8 +236,8 @@ def check_slssteam_installed() -> bool:
 # ---------------------------------------------------------------------------
 
 _ACCELA_CANDIDATES = [
-    "/home/deck/.local/share/ACCELA",
-    "/home/deck/accela",
+    user_path(".local/share/ACCELA"),
+    user_path("accela"),
     os.path.expanduser("~/.local/share/ACCELA"),
     os.path.expanduser("~/accela"),
 ]
@@ -171,7 +270,7 @@ def get_accela_run_script() -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 _SLSCHEEVO_CANDIDATES = [
-    "/home/deck/.local/share/SLScheevo/SLScheevo",
+    user_path(".local/share/SLScheevo/SLScheevo"),
     os.path.expanduser("~/.local/share/SLScheevo/SLScheevo"),
 ]
 

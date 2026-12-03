@@ -7,7 +7,7 @@ import os
 import tempfile
 from typing import Optional
 
-from paths import find_accela_root, find_slssteam_root, check_slssteam_installed, check_accela_installed
+from paths import find_accela_root, find_slssteam_root, check_slssteam_installed, check_accela_installed, user_path
 
 try:
     import decky  # type: ignore
@@ -37,8 +37,8 @@ def check_dependencies() -> dict:
     # Candidate dotnet binary paths (SteamOS / Decky runs as root, so ~ is /root/)
     dotnet_candidates = [
         "dotnet",  # system PATH
-        "/home/deck/.dotnet/dotnet",
-        "/home/deck/.local/share/dotnet/dotnet",
+        user_path(".dotnet/dotnet"),
+        user_path(".local/share/dotnet/dotnet"),
         os.path.expanduser("~/.dotnet/dotnet"),
     ]
     # Also check inside ACCELA directory

@@ -13,6 +13,7 @@ from typing import Any, Dict
 from downloads import fetch_app_name
 from http_client import ensure_http_client
 from steam_utils import get_game_install_path_response, _parse_vdf_simple, detect_steam_install_path
+from paths import user_owner
 from utils import ensure_temp_download_dir
 
 try:
@@ -475,7 +476,7 @@ def apply_linux_native_fix(install_path: str) -> dict:
         # Fix ownership first (Decky runs as root, Steam runs as deck)
         try:
             subprocess.run(
-                ["chown", "-R", "deck:deck", install_path],
+                ["chown", "-R", user_owner(), install_path],
                 timeout=120, capture_output=True,
             )
         except Exception as chown_exc:

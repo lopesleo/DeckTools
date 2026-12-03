@@ -17,6 +17,9 @@ from paths import (
     get_slscheevo_dir,
     get_slscheevo_login_token_path,
     get_steam_appcache_stats_dir,
+    user_home,
+    user_name,
+    user_owner,
 )
 
 try:
@@ -159,7 +162,7 @@ async def _run_slscheevo(appid: int) -> None:
                 with open(template_path, "wb") as f:
                     f.write(tmpl_data)
                 import subprocess
-                subprocess.run(["chown", "deck:deck", template_path], timeout=5, capture_output=True)
+                subprocess.run(["chown", user_owner(), template_path], timeout=5, capture_output=True)
                 logger.info(f"DeckTools: Downloaded missing template ({len(tmpl_data)} bytes)")
             except Exception as exc:
                 logger.warning(f"DeckTools: Failed to download template: {exc}")
@@ -170,13 +173,13 @@ async def _run_slscheevo(appid: int) -> None:
         clean_env.pop("STEAM_RUNTIME", None)
         # Decky runs as root — SLScheevo needs HOME pointing to deck's home
         # so it can find Steam at ~/.local/share/Steam
-        clean_env["HOME"] = "/home/deck"
-        clean_env["USER"] = "deck"
+        clean_env["HOME"] = user_home()
+        clean_env["USER"] = user_name()
         clean_env["TERM"] = "xterm"
 
         # Run as deck user so SLScheevo can decrypt login tokens
         # (tokens are encrypted per-UID; Decky runs as root but tokens were saved as deck)
-        cmd = ["runuser", "-u", "deck", "--", binary, "--appid", str(appid), "--silent"]
+        cmd = ["runuser", "-u", user_name(), "--", binary, "--appid", str(appid), "--silent"]
         logger.info(f"DeckTools: Running SLScheevo: {' '.join(cmd)}")
 
         ACHIEVEMENT_STATE[appid] = {
@@ -216,7 +219,7 @@ async def _run_slscheevo(appid: int) -> None:
                 try:
                     import subprocess
                     subprocess.run(
-                        ["chown", "-R", "deck:deck", stats_dir],
+                        ["chown", "-R", user_owner(), stats_dir],
                         timeout=30, capture_output=True,
                     )
                 except Exception as chown_exc:
@@ -449,7 +452,7 @@ async def _download_slscheevo_binary() -> None:
         try:
             import subprocess
             subprocess.run(
-                ["chown", "-R", "deck:deck", dest_dir],
+                ["chown", "-R", user_owner(), dest_dir],
                 timeout=10, capture_output=True,
             )
         except Exception as chown_exc:

@@ -8,7 +8,7 @@ import os
 import shutil
 import tempfile
 
-from paths import data_dir, find_accela_root
+from paths import data_dir, find_accela_root, user_path
 
 try:
     import decky  # type: ignore
@@ -58,8 +58,8 @@ def _find_dotnet() -> str | None:
     import subprocess
 
     candidates = [
-        "/home/deck/.dotnet/dotnet",
-        "/home/deck/.local/share/dotnet/dotnet",
+        user_path(".dotnet/dotnet"),
+        user_path(".local/share/dotnet/dotnet"),
         os.path.expanduser("~/.dotnet/dotnet"),
         os.path.expanduser("~/.local/share/dotnet/dotnet"),
     ]

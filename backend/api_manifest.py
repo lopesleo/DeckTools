@@ -13,7 +13,7 @@ from config import (
     HTTP_PROXY_TIMEOUT_SECONDS,
 )
 from http_client import ensure_http_client
-from paths import backend_path, data_path
+from paths import backend_path, data_path, user_path
 from utils import count_apis, normalize_manifest_text, read_text, write_text
 
 try:
@@ -411,7 +411,7 @@ async def check_game_update(appid: int) -> dict:
             # Using SteamCMD here would create a baseline that matches current remote,
             # making the comparison trivially equal and masking real pending updates.
             from steam_utils import detect_steam_install_path
-            steam_path = detect_steam_install_path() or "/home/deck/.local/share/Steam"
+            steam_path = detect_steam_install_path() or user_path(".local/share/Steam")
             depotcache_dir = os.path.join(steam_path, "depotcache")
             remote_manifests_for_baseline = await _fetch_steamcmd_manifests(appid)
             depot_ids = list(remote_manifests_for_baseline.keys())

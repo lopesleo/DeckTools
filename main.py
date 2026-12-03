@@ -98,24 +98,27 @@ class Plugin:
         return _j(result)
 
     async def restart_steam(self) -> str:
-        """Shutdown Steam as deck user (Game Mode auto-restarts it)."""
+        """Shutdown Steam as the desktop user (Game Mode auto-restarts it)."""
         import subprocess, os
-        steam_bin = "/home/deck/.local/share/Steam/ubuntu12_32/steam"
-        # Try IPC shutdown as deck user first
+        from paths import find_steam_root, user_name, user_path
+        user = user_name()
+        steam_root = find_steam_root() or user_path(".local/share/Steam")
+        steam_bin = os.path.join(steam_root, "ubuntu12_32", "steam")
+        # Try IPC shutdown as the desktop user first
         for cmd in [
-            ["sudo", "-u", "deck", steam_bin, "-shutdown"],
-            ["su", "-c", f"{steam_bin} -shutdown", "deck"],
+            ["sudo", "-u", user, steam_bin, "-shutdown"],
+            ["su", "-c", f"{steam_bin} -shutdown", user],
         ]:
             try:
                 subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return _j({"success": True})
             except Exception:
                 continue
-        # Fallback: SIGTERM to steam process owned by deck
+        # Fallback: SIGTERM to steam process owned by the desktop user
         try:
             import signal
             result = subprocess.run(
-                ["pgrep", "-u", "deck", "-f", "ubuntu12_32/steam"],
+                ["pgrep", "-u", user, "-f", "ubuntu12_32/steam"],
                 capture_output=True, text=True
             )
             for pid_str in result.stdout.strip().splitlines():
