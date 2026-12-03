@@ -401,6 +401,8 @@ def _patch_usr_bin_steam(sls_dir: str) -> dict:
         tmp = target + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(new_content)
+        # Keep the executable bit: a fresh file is 0644 and Steam would not start.
+        os.chmod(tmp, os.stat(target).st_mode)
         os.replace(tmp, target)
         result = {"patched": True, "already_ok": False, "method": "usr_bin_steam", "error": None}
     except Exception as exc:
@@ -414,9 +416,64 @@ def _patch_usr_bin_steam(sls_dir: str) -> dict:
     return result
 
 
+def _strip_injection(content: str, sls_dir: str) -> str:
+    sls_so = os.path.join(sls_dir, "SLSsteam.so")
+    return "".join(l for l in content.splitlines(keepends=True)
+                   if not ("LD_AUDIT=" in l and sls_so in l))
+
+
+def remove_slssteam_injection() -> dict:
+    """Take our LD_AUDIT line out of /usr/bin/steam and steam.sh.
+
+    Needed before slsteam-moon is installed: it injects through its own
+    wrapper, and a second auditor makes any exception abort Steam.
+    """
+    import subprocess
+    sls_dir = find_slssteam_root()
+    targets = [_USR_BIN_STEAM] + [os.path.join(c, "steam.sh") for c in _STEAM_PATHS]
+    cleaned, errors = [], []
+    for target in targets:
+        try:
+            with open(target, "r", encoding="utf-8") as f:
+                content = f.read()
+        except OSError:
+            continue
+        new = _strip_injection(content, sls_dir)
+        if new == content:
+            continue
+        readonly = target == _USR_BIN_STEAM
+        if readonly:
+            subprocess.run(["steamos-readonly", "disable"], capture_output=True)
+        try:
+            tmp = target + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(new)
+            try:
+                os.chmod(tmp, os.stat(target).st_mode)
+            except OSError:
+                pass
+            os.replace(tmp, target)
+            cleaned.append(target)
+        except Exception as exc:
+            errors.append(f"{target}: {exc}")
+        finally:
+            if readonly:
+                subprocess.run(["steamos-readonly", "enable"], capture_output=True)
+    return {"success": not errors, "cleaned": cleaned, "errors": errors}
+
+
 def verify_slssteam_injected() -> dict:
     if not check_slssteam_installed():
         return {"patched": False, "already_ok": False, "error": "SLSsteam not installed"}
+
+    # slsteam-moon injects through its own wrapper; adding our LD_AUDIT line
+    # on top would load SLSsteam twice, which aborts Steam.
+    try:
+        from runtime import detect_slssteam_flavor
+        if detect_slssteam_flavor() == "slsteam-moon":
+            return {"patched": False, "already_ok": True, "method": "slsteam-moon wrapper", "error": None}
+    except Exception:
+        pass
 
     # 1. Best check: SLSsteam.so actually loaded in a running process
     if _check_process_injected():
@@ -488,6 +545,7 @@ def verify_slssteam_injected() -> dict:
         tmp = steam_sh + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write("".join(lines))
+        os.chmod(tmp, os.stat(steam_sh).st_mode)
         os.replace(tmp, steam_sh)
         return {"patched": True, "already_ok": False, "method": "steam.sh_ld_audit", "error": None}
     except Exception as exc:

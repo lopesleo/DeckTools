@@ -32,6 +32,23 @@ export const setDownloadEngine = async (engine: "ddm" | "steam") =>
 export const getNativeInstallProgress = async (appid: number) =>
   parseResult(await call<[number], string>("get_native_install_progress", appid));
 
+export const startRuntimeMigration = async () =>
+  parseResult(await call<[], string>("start_runtime_migration"));
+
+export const startRuntimeRevert = async () =>
+  parseResult(await call<[], string>("start_runtime_revert"));
+
+export const getRuntimeMigrationStatus = async () =>
+  parseResult(await call<[], string>("get_runtime_migration_status"));
+
+export interface DepotPins { depot: number; versions: string[]; pinned: string; }
+
+export const getManifestPins = async (appid: number): Promise<{ success: boolean; locked: boolean; depots: DepotPins[]; error?: string }> =>
+  parseResult(await call<[number], string>("get_manifest_pins", appid));
+
+export const setManifestPin = async (appid: number, depot: number, gid: string, locked: boolean) =>
+  parseResult(await call<[number, number, string, boolean], string>("set_manifest_pin", appid, depot, gid, locked));
+
 export const getPlatformSummary = async () =>
   parseResult(await call<[], string>("get_platform_summary"));
 

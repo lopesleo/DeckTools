@@ -39,6 +39,8 @@ backend/             Toda a lógica (stdlib pura)
   lua_tools_auth.py  Sessão do lua.tools por código de 6 caracteres
   proton.py          CompatToolMapping, LaunchOptions, WINEDLLOVERRIDES, launcher do crack (puro + leitura)
   runtime.py         Runtime do SLSsteam (enter-the-wired | slsteam-moon) e motor de download (ddm | steam)
+  runtime_migration.py  Troca opt-in para slsteam-moon (setup.sh deles) e reversão
+  manifest_pins.py   ManifestPins do slsteam-moon: fixar versão por depot, travar update
   slssteam_ops.py    config.yaml do SLSsteam: tokens, DLCs, FakeAppId, Headcrab
   api_manifest.py    api.json, credenciais Hubcap/Ryuu, busca de jogos
   http_client.py     Cliente HTTP async sobre urllib (substitui httpx)

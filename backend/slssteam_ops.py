@@ -750,6 +750,16 @@ def uninstall_game_full(appid: int, remove_compatdata: bool = False) -> dict:
         except Exception as e:
             logger.warning(f"DeckTools: Depotcache cleanup error: {e}")
 
+        # 2b. slsteam-moon: version pins and archived manifests (needs the lua
+        # still on disk to know the depots, so it runs before step 3).
+        try:
+            from manifest_pins import purge_app
+            purged = purge_app(appid)
+            if purged.get("manifestsRemoved"):
+                removed.append("archived_manifests")
+        except Exception as e:
+            logger.warning(f"DeckTools: pin/archive cleanup error: {e}")
+
         # 3. Remove lua script
         try:
             delete_luatools_for_app(appid)
@@ -874,6 +884,11 @@ _HEADCRAB_PATCH_URL = "https://raw.githubusercontent.com/Deadboy666/h3adcr-b/ref
 def check_slssteam_hash_status() -> dict:
     """Return whether the last SLSsteam session aborted due to an unknown steamclient.so hash."""
     try:
+        # slsteam-moon forces SafeMode off, so it never aborts on a hash and
+        # Headcrab has nothing to repair there.
+        from runtime import detect_slssteam_flavor
+        if detect_slssteam_flavor() == "slsteam-moon":
+            return {"success": True, "unknown_hash": False}
         if not os.path.exists(_SLS_LOG_PATH):
             return {"success": True, "unknown_hash": False}
         with open(_SLS_LOG_PATH, "r", encoding="utf-8", errors="replace") as f:

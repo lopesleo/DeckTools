@@ -12,6 +12,17 @@ navegação por gamepad no webkit, temas, bundle de diagnóstico, os 34 locales.
 
 Nada abaixo foi testado em Deck/Bazzite: só testes de unidade (`tests/`), build e typecheck.
 
+Corrigidos no caminho (afetam também quem fica no runtime atual):
+
+- `verify_slssteam_injected()` gravava `LD_AUDIT` no `/usr/bin/steam` mesmo com slsteam-moon
+  instalado — dois auditores, e o slsteam-moon avisa que isso derruba a Steam. Agora pula.
+- o patch de `/usr/bin/steam`/`steam.sh` substituía o arquivo por um `.tmp` `0644`, sem o bit
+  de execução; agora preserva o modo.
+- `slssteam_config.set_value` reescrevia o `config.yaml` inteiro como `chave: valor` plano,
+  apagando `AdditionalApps`, `DlcData` etc.; agora troca só a linha.
+- "Instalar dependências" com slsteam-moon instalado sobrescreveria o runtime; agora recusa.
+- Headcrab some no slsteam-moon (que força `SafeMode: no`).
+
 | Bloco | Estado | Onde |
 | ----- | ------ | ---- |
 | A — smart merge | feito | `smart_merge.py`, `downloads.py` |
@@ -22,7 +33,9 @@ Nada abaixo foi testado em Deck/Bazzite: só testes de unidade (`tests/`), build
 | E+F — Proton + ProtonDB | feito | `proton.py`, `fixes.py`, `fixLaunch.ts`, `ProtonDbBadge.tsx` |
 | C0 — detecção do runtime | feito | `runtime.py`, `RuntimeSettings.tsx` |
 | C1 — motor "Steam" | feito, **opt-in** e só com slsteam-moon; o padrão continua DDM | `runtime.py`, `downloads._finalize_install`, `NativeInstall.tsx` |
-| C2–C4 — migrar o runtime, pinning, aposentar o DDM | **não feito, de propósito**: C2 mexe no boot do Steam e depende das respostas da C0 em Deck real | — |
+| C2 — migrar o runtime | feito, **opt-in** com confirmação; o trabalho de risco (wrapper, drop-in do Game Mode, uninstall) é do `setup.sh` do próprio slsteam-moon; backup + rollback automático + reversão em um clique | `runtime_migration.py`, `RuntimeSettings.tsx` |
+| C3 — version pinning | feito: `ManifestPins` no `config.yaml` (formato do `src/config.cpp` deles), trava de update, purga de pins e manifests arquivados no uninstall | `manifest_pins.py`, `ManifestPins.tsx`, `slssteam_ops.uninstall_game_full` |
+| C4 — aposentar o DDM | feito **para quem usa o motor "Steam"**: ACCELA/.NET deixam de ser exigidos e o DDM não roda. O código do DDM fica, como o próprio C4 pede, enquanto houver usuário no runtime antigo | `installer.py`, `downloads._finalize_install` |
 
 Desvios do bloco D, verificados contra os serviços em 03/12/2026:
 

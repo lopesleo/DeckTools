@@ -150,6 +150,34 @@ class Plugin:
         except Exception as exc:
             return _j({"success": False, "error": str(exc)})
 
+    async def start_runtime_migration(self) -> str:
+        from runtime_migration import start_migration
+        return _j(await start_migration())
+
+    async def start_runtime_revert(self) -> str:
+        from runtime_migration import start_revert
+        return _j(await start_revert())
+
+    async def get_runtime_migration_status(self) -> str:
+        from runtime_migration import get_status
+        return _j(get_status())
+
+    async def get_manifest_pins(self, appid: int) -> str:
+        import asyncio
+        from manifest_pins import get_pins
+        try:
+            return _j(await asyncio.get_running_loop().run_in_executor(None, get_pins, appid))
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
+    async def set_manifest_pin(self, appid: int, depot: int, gid: str, locked: bool) -> str:
+        import asyncio
+        from manifest_pins import set_pin
+        try:
+            return _j(await asyncio.get_running_loop().run_in_executor(None, set_pin, appid, depot, gid, locked))
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
     async def get_platform_summary(self) -> str:
         from paths import get_platform_summary
         return _j(get_platform_summary())

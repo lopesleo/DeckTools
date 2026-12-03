@@ -62,6 +62,7 @@ import { showLibraryPicker } from "../components/LibraryPickerModal";
 import { SourceAvailability } from "../components/SourceAvailability";
 import { ProtonDbBadge } from "../components/ProtonDbBadge";
 import { NativeInstall } from "../components/NativeInstall";
+import { ManifestPins } from "../components/ManifestPins";
 import { signInToLuaTools } from "../components/LuaToolsAccount";
 import { applyFixLaunchOptions, clearFixLaunchOptions } from "../fixLaunch";
 
@@ -1117,6 +1118,8 @@ export function GameDetail({ appid }: GameDetailProps) {
           description={t("regeneratesAcf")}
         />
       </PanelSection>
+
+      {hasLua && <ManifestPins appid={appid} toast={(title, body) => toast(title, body)} />}
 
       {/* Installed Fixes */}
       {installedFixes.length > 0 && (

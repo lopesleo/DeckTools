@@ -128,11 +128,12 @@ export function Settings() {
   const handleInstallDeps = async () => {
     setInstalling(true);
     toast(t("installingDeps"), "", 2000);
-    await installDependencies();
+    const installed = await installDependencies();
     const result = await checkDependencies();
     if (result.success) setDeps(result);
     setInstalling(false);
-    toast(t("toastDepsInstalled"));
+    if (installed?.error === "slsteam_moon_installed") toast(t("toastError"), t("depsBlockedOnMoon"), 6000);
+    else toast(t("toastDepsInstalled"));
   };
 
   const handleVerifyInjection = async () => {
@@ -274,13 +275,13 @@ export function Settings() {
               <div
                 style={{
                   fontSize: "12px",
-                  color: deps.accela ? "#00cc00" : "#ff4444",
+                  color: deps.accela ? "#00cc00" : deps.ddmRequired === false ? "#8b929a" : "#ff4444",
                 }}
               >
                 ACCELA:{" "}
                 {deps.accela
                   ? `${t("installed")} (${deps.accelaPath})`
-                  : t("notFound")}
+                  : deps.ddmRequired === false ? t("notNeeded") : t("notFound")}
               </div>
             </PanelSectionRow>
             <PanelSectionRow>
@@ -300,10 +301,11 @@ export function Settings() {
               <div
                 style={{
                   fontSize: "12px",
-                  color: deps.dotnet ? "#00cc00" : "#ff4444",
+                  color: deps.dotnet ? "#00cc00" : deps.ddmRequired === false ? "#8b929a" : "#ff4444",
                 }}
               >
-                .NET Runtime: {deps.dotnet ? t("installed") : t("notFound")}
+                .NET Runtime: {deps.dotnet ? t("installed")
+                  : deps.ddmRequired === false ? t("notNeeded") : t("notFound")}
               </div>
             </PanelSectionRow>
           </>

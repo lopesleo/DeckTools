@@ -67,12 +67,27 @@ def check_dependencies() -> dict:
         "slssteamPath": find_slssteam_root(),
         "dotnet": dotnet_available,
         "dotnetPath": dotnet_path,
+        # With slsteam-moon + the Steam engine, Steam downloads the content:
+        # DepotDownloader (ACCELA) and .NET are not needed.
+        "ddmRequired": _ddm_required(),
     }
+
+
+def _ddm_required() -> bool:
+    try:
+        from runtime import current_engine
+        return current_engine() != "steam"
+    except Exception:
+        return True
 
 
 async def install_dependencies() -> dict:
     """Run the enter-the-wired installer script."""
     global INSTALL_STATE
+    # The enter-the-wired installer would overwrite slsteam-moon in the same folder.
+    from runtime import detect_slssteam_flavor
+    if detect_slssteam_flavor() == "slsteam-moon":
+        return {"success": False, "error": "slsteam_moon_installed"}
     INSTALL_STATE = {"status": "installing", "progress": "Starting installer...", "error": None}
 
     tmp_dir = None
