@@ -127,6 +127,7 @@ DeckTools builds upon and integrates with several community projects:
 | Project                                                                    | Author            | Role                                                                                           |
 | -------------------------------------------------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------- |
 | [LuaToolsLinux](https://github.com/Star123451/LuaToolsLinux)               | Star123451        | Original project that inspired DeckTools. Core manifest handling and API logic derived from it |
+| [luatools-moon](https://github.com/swwayps/luatools-moon)                  | swwayps           | Multi-source manifest merge (`backend/smart_merge.py`) and its tests are adapted from its `smart_merge.lua` (AGPL-3.0) |
 | [SLSsteam](https://github.com/AceSLS/SLSsteam)                             | AceSLS        | Steam emulator — DeckTools manages its configuration, tokens, FakeAppIds, and DLCs             |
 | [SLScheevo](https://github.com/xamionex/SLScheevo)                         | xamionex          | Achievement file generator for SLSsteam-managed games                                          |
 | [ACCELA](https://github.com/nichelimux/ACCELA)                             | nichelimux        | Dependency installer and package manager (Goldberg, DepotDownloader, .NET)                     |
@@ -142,4 +143,8 @@ This tool is provided for educational and personal use only. Users are responsib
 
 ## License
 
-MIT
+[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0-only).
+
+Releases up to v0.6.1 were published under the MIT License. From v0.7.0 on,
+DeckTools is AGPL-3.0, because it includes code adapted from
+[luatools-moon](https://github.com/swwayps/luatools-moon), which is AGPL-3.0.
