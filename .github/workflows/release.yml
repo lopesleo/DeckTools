@@ -38,6 +38,7 @@ jobs:
           cp plugin.json DeckTools/
           cp main.py DeckTools/
           cp package.json DeckTools/
+          cp LICENSE DeckTools/
           cp -r dist DeckTools/
           cp -r backend DeckTools/
           # Remove __pycache__ and .pyc files

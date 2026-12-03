@@ -57,6 +57,11 @@ function TextInputModal({
   );
 }
 
+/** Ask for one line of text in a modal (the virtual keyboard shows above it). */
+export function promptText(label: string, initialValue: string, onSubmit: (value: string) => void) {
+  showModal(<TextInputModal label={label} initialValue={initialValue} onSubmit={onSubmit} />);
+}
+
 interface TextInputButtonProps {
   label: string;
   value: string;

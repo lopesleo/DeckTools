@@ -98,24 +98,27 @@ class Plugin:
         return _j(result)
 
     async def restart_steam(self) -> str:
-        """Shutdown Steam as deck user (Game Mode auto-restarts it)."""
+        """Shutdown Steam as the desktop user (Game Mode auto-restarts it)."""
         import subprocess, os
-        steam_bin = "/home/deck/.local/share/Steam/ubuntu12_32/steam"
-        # Try IPC shutdown as deck user first
+        from paths import find_steam_root, user_name, user_path
+        user = user_name()
+        steam_root = find_steam_root() or user_path(".local/share/Steam")
+        steam_bin = os.path.join(steam_root, "ubuntu12_32", "steam")
+        # Try IPC shutdown as the desktop user first
         for cmd in [
-            ["sudo", "-u", "deck", steam_bin, "-shutdown"],
-            ["su", "-c", f"{steam_bin} -shutdown", "deck"],
+            ["sudo", "-u", user, steam_bin, "-shutdown"],
+            ["su", "-c", f"{steam_bin} -shutdown", user],
         ]:
             try:
                 subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return _j({"success": True})
             except Exception:
                 continue
-        # Fallback: SIGTERM to steam process owned by deck
+        # Fallback: SIGTERM to steam process owned by the desktop user
         try:
             import signal
             result = subprocess.run(
-                ["pgrep", "-u", "deck", "-f", "ubuntu12_32/steam"],
+                ["pgrep", "-u", user, "-f", "ubuntu12_32/steam"],
                 capture_output=True, text=True
             )
             for pid_str in result.stdout.strip().splitlines():
@@ -124,6 +127,54 @@ class Plugin:
                 except Exception:
                     pass
             return _j({"success": True})
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
+    async def get_runtime_info(self) -> str:
+        from runtime import get_runtime_info
+        try:
+            return _j(get_runtime_info())
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
+    async def set_download_engine(self, engine: str) -> str:
+        from runtime import set_engine_setting
+        return _j(set_engine_setting(engine))
+
+    async def get_native_install_progress(self, appid: int) -> str:
+        import asyncio
+        from runtime import native_install_progress
+        try:
+            loop = asyncio.get_running_loop()
+            return _j(await loop.run_in_executor(None, native_install_progress, appid))
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
+    async def start_runtime_migration(self) -> str:
+        from runtime_migration import start_migration
+        return _j(await start_migration())
+
+    async def start_runtime_revert(self) -> str:
+        from runtime_migration import start_revert
+        return _j(await start_revert())
+
+    async def get_runtime_migration_status(self) -> str:
+        from runtime_migration import get_status
+        return _j(get_status())
+
+    async def get_manifest_pins(self, appid: int) -> str:
+        import asyncio
+        from manifest_pins import get_pins
+        try:
+            return _j(await asyncio.get_running_loop().run_in_executor(None, get_pins, appid))
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
+    async def set_manifest_pin(self, appid: int, depot: int, gid: str, locked: bool) -> str:
+        import asyncio
+        from manifest_pins import set_pin
+        try:
+            return _j(await asyncio.get_running_loop().run_in_executor(None, set_pin, appid, depot, gid, locked))
         except Exception as exc:
             return _j({"success": False, "error": str(exc)})
 
@@ -161,6 +212,8 @@ class Plugin:
 
     async def save_ryu_cookie(self, cookie_content: str) -> str:
         from api_manifest import save_ryu_cookie
+        from downloads import clear_availability_cache
+        clear_availability_cache()
         return _j(save_ryu_cookie(cookie_content))
 
     async def load_ryu_cookie(self) -> str:
@@ -170,6 +223,8 @@ class Plugin:
 
     async def update_morrenus_key(self, key_content: str) -> str:
         from api_manifest import update_morrenus_key
+        from downloads import clear_availability_cache
+        clear_availability_cache()
         return _j(update_morrenus_key(key_content))
 
     async def load_morrenus_key(self) -> str:
@@ -183,6 +238,47 @@ class Plugin:
     async def check_game_update(self, appid: int) -> str:
         from api_manifest import check_game_update
         return _j(await check_game_update(appid))
+
+    async def check_apis_for_app(self, appid: int, force: bool = False) -> str:
+        from downloads import check_apis_for_app
+        return _j(await check_apis_for_app(appid, force))
+
+    async def get_hubcap_stats(self) -> str:
+        from api_manifest import get_hubcap_stats
+        return _j(await get_hubcap_stats())
+
+    async def get_all_apis(self) -> str:
+        from api_manifest import get_all_apis
+        return _j(get_all_apis())
+
+    async def add_custom_api(self, name: str, url: str, success_code=None,
+                             unavailable_code=None) -> str:
+        from api_manifest import add_custom_api
+        from downloads import clear_availability_cache
+        clear_availability_cache()
+        return _j(add_custom_api(name, url, success_code, unavailable_code))
+
+    async def toggle_api(self, index: int, enabled: bool) -> str:
+        from api_manifest import toggle_api
+        from downloads import clear_availability_cache
+        clear_availability_cache()
+        return _j(toggle_api(index, enabled))
+
+    async def rename_api(self, index: int, name: str) -> str:
+        from api_manifest import rename_api
+        return _j(rename_api(index, name))
+
+    async def remove_api(self, index: int) -> str:
+        from api_manifest import remove_api
+        from downloads import clear_availability_cache
+        clear_availability_cache()
+        return _j(remove_api(index))
+
+    async def reorder_apis(self, order: list) -> str:
+        from api_manifest import reorder_apis
+        from downloads import clear_availability_cache
+        clear_availability_cache()
+        return _j(reorder_apis(order))
 
     # ==========================================================================
     # Downloads
@@ -251,6 +347,14 @@ class Plugin:
     async def load_launcher_path(self) -> str:
         from downloads import load_launcher_path
         return _j({"success": True, "path": load_launcher_path()})
+
+    async def get_smart_sources(self) -> str:
+        from downloads import get_smart_sources
+        return _j(get_smart_sources())
+
+    async def set_smart_sources(self, enabled: bool) -> str:
+        from downloads import set_smart_sources
+        return _j(set_smart_sources(enabled))
 
     # ==========================================================================
     # Steam Utils
@@ -404,6 +508,44 @@ class Plugin:
     async def apply_game_fix(self, appid: int, download_url: str, install_path: str, fix_type: str = "", game_name: str = "") -> str:
         from fixes import apply_game_fix
         return _j(await apply_game_fix(appid, download_url, install_path, fix_type, game_name))
+
+    async def apply_catalog_fix(self, appid: int, source: str, fix_id: str, fix_type: str = "", game_name: str = "") -> str:
+        from fixes import apply_catalog_fix
+        return _j(await apply_catalog_fix(appid, source, fix_id, fix_type, game_name))
+
+    async def get_proton_status(self, appid: int) -> str:
+        from fixes import get_proton_status
+        return _j(await get_proton_status(appid))
+
+    async def get_fix_launch_options(self, appid: int) -> str:
+        from fixes import get_fix_launch_options
+        return _j(await get_fix_launch_options(appid))
+
+    async def get_clear_fix_launch_options(self, appid: int) -> str:
+        from fixes import get_clear_fix_launch_options
+        return _j(await get_clear_fix_launch_options(appid))
+
+    async def get_protondb_status(self, appid: int) -> str:
+        from fixes import get_protondb_status
+        return _j(await get_protondb_status(appid))
+
+    async def lua_tools_sign_in(self, code: str) -> str:
+        from lua_tools_auth import sign_in_with_code
+        return _j(await sign_in_with_code(code))
+
+    async def get_lua_tools_status(self) -> str:
+        from lua_tools_auth import get_status
+        return _j(await get_status())
+
+    async def clear_lua_tools_auth(self) -> str:
+        from lua_tools_auth import clear
+        return _j(await clear())
+
+    async def clear_ryu_cookie(self) -> str:
+        from api_manifest import clear_ryu_cookie
+        from downloads import clear_availability_cache
+        clear_availability_cache()
+        return _j(clear_ryu_cookie())
 
     async def get_apply_fix_status(self, appid: int) -> str:
         from fixes import get_apply_fix_status

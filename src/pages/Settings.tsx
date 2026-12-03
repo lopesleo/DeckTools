@@ -24,8 +24,14 @@ import {
   restartSteam,
   checkSlssteamHashStatus,
   repairSlssteamHeadcrab,
+  getSmartSources,
+  setSmartSources,
 } from "../api";
 import { useT, getLanguage, setLanguage } from "../i18n";
+import { SourceManager } from "../components/SourceManager";
+import { HubcapStatus } from "../components/HubcapStatus";
+import { LuaToolsAccount } from "../components/LuaToolsAccount";
+import { RuntimeSettings } from "../components/RuntimeSettings";
 
 export function Settings() {
   const t = useT();
@@ -39,6 +45,9 @@ export function Settings() {
   const [unknownHash, setUnknownHash] = useState(false);
   const [lang, setLang] = useState(getLanguage());
   const [libraries, setLibraries] = useState<any[]>([]);
+  const [smartSources, setSmartSourcesState] = useState(true);
+  const [sourcesVersion, setSourcesVersion] = useState(0);
+  const refreshSources = () => setSourcesVersion((n) => n + 1);
 
   const toast = (title: string, body?: string, duration = 3000) =>
     toaster.toast({ title, body: body || "", duration });
@@ -69,22 +78,36 @@ export function Settings() {
 
       const libResult = await getSteamLibraries();
       if (libResult.success && libResult.libraries) setLibraries(libResult.libraries);
+
+      const smartResult = await getSmartSources();
+      if (smartResult.success) setSmartSourcesState(smartResult.enabled);
     };
     load();
   }, []);
 
+  const handleToggleSmartSources = async (enabled: boolean) => {
+    setSmartSourcesState(enabled);
+    const result = await setSmartSources(enabled);
+    if (!result.success) {
+      setSmartSourcesState(!enabled);
+      toast(t("toastError"), result.error || "", 4000);
+    }
+  };
+
   const handleSaveCookie = async () => {
     const result = await saveRyuCookie(ryuCookie);
     if (result.success || result.message) {
+      refreshSources();
       toast(t("toastCookieSaved"));
     } else {
-      toast(t("toastError"), result.error || "", 4000);
+      toast(t("toastError"), result.error === "invalid_cookie" ? t("ryuCookieInvalid") : result.error || "", 4000);
     }
   };
 
   const handleSaveMorrenusKey = async () => {
     const result = await updateMorrenusKey(morrenusKey);
     if (result.success || result.message) {
+      refreshSources();
       toast(t("toastApiKeySaved"));
     } else {
       toast(t("toastError"), result.error || "", 4000);
@@ -95,6 +118,7 @@ export function Settings() {
     toast(t("updatingApis"), "", 2000);
     const result = await fetchFreeApisNow();
     if (result.success) {
+      refreshSources();
       toast(t("toastApisUpdated", result.count));
     } else {
       toast(t("toastError"), result.error || t("updateFailed"), 4000);
@@ -104,11 +128,12 @@ export function Settings() {
   const handleInstallDeps = async () => {
     setInstalling(true);
     toast(t("installingDeps"), "", 2000);
-    await installDependencies();
+    const installed = await installDependencies();
     const result = await checkDependencies();
     if (result.success) setDeps(result);
     setInstalling(false);
-    toast(t("toastDepsInstalled"));
+    if (installed?.error === "slsteam_moon_installed") toast(t("toastError"), t("depsBlockedOnMoon"), 6000);
+    else toast(t("toastDepsInstalled"));
   };
 
   const handleVerifyInjection = async () => {
@@ -174,14 +199,35 @@ export function Settings() {
             {t("saveMorrenusKey")}
           </ButtonItem>
         </PanelSectionRow>
+        <HubcapStatus />
+      </PanelSection>
+
+      <PanelSection title={t("runtime")}>
+        <RuntimeSettings toast={(title, body) => toast(title, body)} />
+      </PanelSection>
+
+      <PanelSection title={t("fixAccounts")}>
+        <LuaToolsAccount toast={(title, body) => toast(title, body)} />
       </PanelSection>
 
       <PanelSection title={t("apis")}>
+        <PanelSectionRow>
+          <ToggleField
+            label={t("smartSources")}
+            description={t("smartSourcesDesc")}
+            checked={smartSources}
+            onChange={handleToggleSmartSources}
+          />
+        </PanelSectionRow>
         <PanelSectionRow>
           <ButtonItem layout="below" onClick={handleUpdateApis}>
             {t("updateFreeApis")}
           </ButtonItem>
         </PanelSectionRow>
+      </PanelSection>
+
+      <PanelSection title={t("manageSources")}>
+        <SourceManager refreshKey={sourcesVersion} />
       </PanelSection>
 
       <PanelSection title={t("slssteam")}>
@@ -229,13 +275,13 @@ export function Settings() {
               <div
                 style={{
                   fontSize: "12px",
-                  color: deps.accela ? "#00cc00" : "#ff4444",
+                  color: deps.accela ? "#00cc00" : deps.ddmRequired === false ? "#8b929a" : "#ff4444",
                 }}
               >
                 ACCELA:{" "}
                 {deps.accela
                   ? `${t("installed")} (${deps.accelaPath})`
-                  : t("notFound")}
+                  : deps.ddmRequired === false ? t("notNeeded") : t("notFound")}
               </div>
             </PanelSectionRow>
             <PanelSectionRow>
@@ -255,10 +301,11 @@ export function Settings() {
               <div
                 style={{
                   fontSize: "12px",
-                  color: deps.dotnet ? "#00cc00" : "#ff4444",
+                  color: deps.dotnet ? "#00cc00" : deps.ddmRequired === false ? "#8b929a" : "#ff4444",
                 }}
               >
-                .NET Runtime: {deps.dotnet ? t("installed") : t("notFound")}
+                .NET Runtime: {deps.dotnet ? t("installed")
+                  : deps.ddmRequired === false ? t("notNeeded") : t("notFound")}
               </div>
             </PanelSectionRow>
           </>

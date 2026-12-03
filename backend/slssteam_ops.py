@@ -11,7 +11,7 @@ import json
 from downloads import delete_luatools_for_app
 from http_client import ensure_http_client
 from steam_utils import get_game_install_path_response
-from paths import get_slssteam_config_path, backend_path
+from paths import get_slssteam_config_path, backend_path, user_path
 
 try:
     import decky  # type: ignore
@@ -199,7 +199,7 @@ def add_game_token(appid: int) -> dict:
             try:
                 import re as _re
                 from steam_utils import detect_steam_install_path
-                steam_path = detect_steam_install_path() or "/home/deck/.local/share/Steam"
+                steam_path = detect_steam_install_path() or user_path(".local/share/Steam")
                 lua_path = os.path.join(steam_path, "config", "stplug-in", f"{appid}.lua")
                 if os.path.exists(lua_path):
                     with open(lua_path, "r", encoding="utf-8") as _lf:
@@ -750,6 +750,16 @@ def uninstall_game_full(appid: int, remove_compatdata: bool = False) -> dict:
         except Exception as e:
             logger.warning(f"DeckTools: Depotcache cleanup error: {e}")
 
+        # 2b. slsteam-moon: version pins and archived manifests (needs the lua
+        # still on disk to know the depots, so it runs before step 3).
+        try:
+            from manifest_pins import purge_app
+            purged = purge_app(appid)
+            if purged.get("manifestsRemoved"):
+                removed.append("archived_manifests")
+        except Exception as e:
+            logger.warning(f"DeckTools: pin/archive cleanup error: {e}")
+
         # 3. Remove lua script
         try:
             delete_luatools_for_app(appid)
@@ -866,7 +876,7 @@ def write_depot_decryption_keys(depot_token_map: dict) -> dict:
 #  Headcrab repair
 # ==========================================
 
-_SLS_LOG_PATH = "/home/deck/.SLSsteam.log"
+_SLS_LOG_PATH = user_path(".SLSsteam.log")
 _HEADCRAB_RESET_URL = "https://raw.githubusercontent.com/Deadboy666/h3adcr-b/refs/heads/main/reset2vanilla.sh"
 _HEADCRAB_PATCH_URL = "https://raw.githubusercontent.com/Deadboy666/h3adcr-b/refs/heads/main/headcrab.sh"
 
@@ -874,6 +884,11 @@ _HEADCRAB_PATCH_URL = "https://raw.githubusercontent.com/Deadboy666/h3adcr-b/ref
 def check_slssteam_hash_status() -> dict:
     """Return whether the last SLSsteam session aborted due to an unknown steamclient.so hash."""
     try:
+        # slsteam-moon forces SafeMode off, so it never aborts on a hash and
+        # Headcrab has nothing to repair there.
+        from runtime import detect_slssteam_flavor
+        if detect_slssteam_flavor() == "slsteam-moon":
+            return {"success": True, "unknown_hash": False}
         if not os.path.exists(_SLS_LOG_PATH):
             return {"success": True, "unknown_hash": False}
         with open(_SLS_LOG_PATH, "r", encoding="utf-8", errors="replace") as f:
@@ -954,7 +969,7 @@ async def reconfigure_slssteam(appid: int) -> dict:
         results["additional_apps"] = add_to_additional_apps(appid)
         results["token"] = add_game_token(appid)
 
-        steam_path = detect_steam_install_path() or "/home/deck/.local/share/Steam"
+        steam_path = detect_steam_install_path() or user_path(".local/share/Steam")
         lua_path = os.path.join(steam_path, "config", "stplug-in", f"{appid}.lua")
         if os.path.exists(lua_path):
             with open(lua_path, "r", encoding="utf-8") as lf:

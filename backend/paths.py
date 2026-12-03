@@ -1,20 +1,115 @@
 """
 Platform detection and path resolution for DeckTools (Linux/SteamOS).
 
-Centralises all platform-specific logic. On Steam Deck, Decky runs as root
-so ~ expands to /root/. We include explicit /home/deck/ paths to handle this.
+Centralises all platform-specific logic. Decky runs as root, so ``~`` expands
+to /root/. The desktop user Steam runs as is resolved once by
+:func:`user_name` / :func:`user_home` — "deck" on a Steam Deck, but anything
+on Bazzite, a ROG Ally or another distro. Never hardcode /home/deck.
 """
 
 from __future__ import annotations
 
+import functools
 import os
-from typing import Optional
+from typing import Optional, Tuple
 
 try:
     import decky  # type: ignore
     _DECKY_AVAILABLE = True
 except ImportError:
     _DECKY_AVAILABLE = False
+
+
+# ---------------------------------------------------------------------------
+# Desktop user (the one Steam runs as)
+# ---------------------------------------------------------------------------
+
+_FALLBACK_USER = "deck"
+
+
+def _usable_user(name: Optional[str]) -> bool:
+    return bool(name) and name != "root"
+
+
+def _home_of(name: str) -> Optional[str]:
+    try:
+        import pwd
+        return pwd.getpwnam(name).pw_dir
+    except Exception:
+        return None
+
+
+def _user_with_steam() -> Optional[Tuple[str, str]]:
+    """First regular account whose home holds a Steam install."""
+    try:
+        import pwd
+        accounts = sorted(pwd.getpwall(), key=lambda entry: entry.pw_uid)
+    except Exception:
+        return None
+    for entry in accounts:
+        # Regular accounts only (1000..59999; 65534 is nobody). Filter by uid,
+        # not by path: Bazzite and other atomic distros use /var/home/<user>.
+        if not 1000 <= entry.pw_uid < 60000:
+            continue
+        for rel in (".local/share/Steam", ".steam/steam"):
+            if os.path.isdir(os.path.join(entry.pw_dir, rel)):
+                return entry.pw_name, entry.pw_dir
+    return None
+
+
+@functools.lru_cache(maxsize=1)
+def _resolve_user() -> Tuple[str, str]:
+    """(username, home) of the desktop user, resolved once per process.
+
+    Order: what Decky tells us, then sudo, then whoever owns a Steam install,
+    and only then the Steam Deck default.
+    """
+    candidates = []
+    if _DECKY_AVAILABLE:
+        candidates.append((getattr(decky, "DECKY_USER", ""),
+                           getattr(decky, "DECKY_USER_HOME", "")))
+    candidates.append((os.environ.get("DECKY_USER", ""),
+                       os.environ.get("DECKY_USER_HOME", "")))
+    candidates.append((os.environ.get("SUDO_USER", ""), ""))
+
+    for name, home in candidates:
+        if not _usable_user(name):
+            continue
+        home = home if home and home != "/root" else (_home_of(name) or "")
+        if home:
+            return name, home
+
+    found = _user_with_steam()
+    if found:
+        return found
+    return _FALLBACK_USER, _home_of(_FALLBACK_USER) or f"/home/{_FALLBACK_USER}"
+
+
+def user_name() -> str:
+    """Login name of the desktop user (e.g. "deck")."""
+    return _resolve_user()[0]
+
+
+def user_home() -> str:
+    """Home directory of the desktop user (e.g. "/home/deck")."""
+    return _resolve_user()[1]
+
+
+def user_path(relative: str = "") -> str:
+    """Absolute path under the desktop user's home."""
+    return os.path.join(user_home(), relative) if relative else user_home()
+
+
+def user_owner() -> str:
+    """``user:group`` for chown, using the user's primary group."""
+    name = user_name()
+    try:
+        import grp
+        import pwd
+        group = grp.getgrgid(pwd.getpwnam(name).pw_gid).gr_name
+    except Exception:
+        group = name
+    return f"{name}:{group}"
 
 
 # ---------------------------------------------------------------------------
@@ -57,10 +152,10 @@ def settings_dir() -> str:
 # Steam path resolution
 # ---------------------------------------------------------------------------
 
-# On Steam Deck (Decky runs as root), ~ is /root/ — we must list /home/deck/ first.
+# Decky runs as root, so ~ is /root/ — the desktop user's home must come first.
 _STEAM_PATHS = [
-    "/home/deck/.local/share/Steam",
-    "/home/deck/.steam/steam",
+    user_path(".local/share/Steam"),
+    user_path(".steam/steam"),
     os.path.expanduser("~/.steam/steam"),
     os.path.expanduser("~/.local/share/Steam"),
     "/opt/steam/steam",
@@ -98,8 +193,8 @@ def get_depotcache_dir(steam_root: Optional[str] = None) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 _SLSSTEAM_CANDIDATES = [
-    "/home/deck/.local/share/SLSsteam",
-    "/home/deck/SLSsteam",
+    user_path(".local/share/SLSsteam"),
+    user_path("SLSsteam"),
     os.path.expanduser("~/.local/share/SLSsteam"),
     os.path.expanduser("~/SLSsteam"),
     "/opt/SLSsteam",
@@ -110,15 +205,19 @@ def find_slssteam_root() -> str:
     for path in _SLSSTEAM_CANDIDATES:
         if os.path.isdir(path) and os.path.isfile(os.path.join(path, "SLSsteam.so")):
             return path
-    return os.path.expanduser("~/.local/share/SLSsteam")
+    # Not installed yet: point at where the installer puts it for the desktop
+    # user, not at root's home (Decky runs as root).
+    return user_path(".local/share/SLSsteam")
 
 
 def get_slssteam_config_dir() -> str:
-    # Try deck user first since Decky runs as root
-    deck_path = "/home/deck/.config/SLSsteam"
-    if os.path.isdir(deck_path):
-        return deck_path
-    return os.path.expanduser("~/.config/SLSsteam")
+    # SLSsteam reads its config from the desktop user's home, since Steam runs
+    # as that user. Root's copy is only honoured if it is the one that exists.
+    user_dir = user_path(".config/SLSsteam")
+    root_dir = os.path.expanduser("~/.config/SLSsteam")
+    if not os.path.isdir(user_dir) and os.path.isdir(root_dir):
+        return root_dir
+    return user_dir
 
 
 def get_slssteam_config_path() -> str:
@@ -137,8 +236,8 @@ def check_slssteam_installed() -> bool:
 # ---------------------------------------------------------------------------
 
 _ACCELA_CANDIDATES = [
-    "/home/deck/.local/share/ACCELA",
-    "/home/deck/accela",
+    user_path(".local/share/ACCELA"),
+    user_path("accela"),
     os.path.expanduser("~/.local/share/ACCELA"),
     os.path.expanduser("~/accela"),
 ]
@@ -171,7 +270,7 @@ def get_accela_run_script() -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 _SLSCHEEVO_CANDIDATES = [
-    "/home/deck/.local/share/SLScheevo/SLScheevo",
+    user_path(".local/share/SLScheevo/SLScheevo"),
     os.path.expanduser("~/.local/share/SLScheevo/SLScheevo"),
 ]
 
@@ -302,6 +401,8 @@ def _patch_usr_bin_steam(sls_dir: str) -> dict:
         tmp = target + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(new_content)
+        # Keep the executable bit: a fresh file is 0644 and Steam would not start.
+        os.chmod(tmp, os.stat(target).st_mode)
         os.replace(tmp, target)
         result = {"patched": True, "already_ok": False, "method": "usr_bin_steam", "error": None}
     except Exception as exc:
@@ -315,9 +416,64 @@ def _patch_usr_bin_steam(sls_dir: str) -> dict:
     return result
 
 
+def _strip_injection(content: str, sls_dir: str) -> str:
+    sls_so = os.path.join(sls_dir, "SLSsteam.so")
+    return "".join(l for l in content.splitlines(keepends=True)
+                   if not ("LD_AUDIT=" in l and sls_so in l))
+
+
+def remove_slssteam_injection() -> dict:
+    """Take our LD_AUDIT line out of /usr/bin/steam and steam.sh.
+
+    Needed before slsteam-moon is installed: it injects through its own
+    wrapper, and a second auditor makes any exception abort Steam.
+    """
+    import subprocess
+    sls_dir = find_slssteam_root()
+    targets = [_USR_BIN_STEAM] + [os.path.join(c, "steam.sh") for c in _STEAM_PATHS]
+    cleaned, errors = [], []
+    for target in targets:
+        try:
+            with open(target, "r", encoding="utf-8") as f:
+                content = f.read()
+        except OSError:
+            continue
+        new = _strip_injection(content, sls_dir)
+        if new == content:
+            continue
+        readonly = target == _USR_BIN_STEAM
+        if readonly:
+            subprocess.run(["steamos-readonly", "disable"], capture_output=True)
+        try:
+            tmp = target + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(new)
+            try:
+                os.chmod(tmp, os.stat(target).st_mode)
+            except OSError:
+                pass
+            os.replace(tmp, target)
+            cleaned.append(target)
+        except Exception as exc:
+            errors.append(f"{target}: {exc}")
+        finally:
+            if readonly:
+                subprocess.run(["steamos-readonly", "enable"], capture_output=True)
+    return {"success": not errors, "cleaned": cleaned, "errors": errors}
+
+
 def verify_slssteam_injected() -> dict:
     if not check_slssteam_installed():
         return {"patched": False, "already_ok": False, "error": "SLSsteam not installed"}
+
+    # slsteam-moon injects through its own wrapper; adding our LD_AUDIT line
+    # on top would load SLSsteam twice, which aborts Steam.
+    try:
+        from runtime import detect_slssteam_flavor
+        if detect_slssteam_flavor() == "slsteam-moon":
+            return {"patched": False, "already_ok": True, "method": "slsteam-moon wrapper", "error": None}
+    except Exception:
+        pass
 
     # 1. Best check: SLSsteam.so actually loaded in a running process
     if _check_process_injected():
@@ -389,6 +545,7 @@ def verify_slssteam_injected() -> dict:
         tmp = steam_sh + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write("".join(lines))
+        os.chmod(tmp, os.stat(steam_sh).st_mode)
         os.replace(tmp, steam_sh)
         return {"patched": True, "already_ok": False, "method": "steam.sh_ld_audit", "error": None}
     except Exception as exc:
@@ -407,4 +564,9 @@ def get_platform_summary() -> dict:
     }
     if summary["slssteam_installed"]:
         summary["slssteam_injection"] = verify_slssteam_injected()
+    try:
+        from runtime import detect_slssteam_flavor
+        summary["slssteam_flavor"] = detect_slssteam_flavor()
+    except Exception:
+        summary["slssteam_flavor"] = "unknown"
     return summary

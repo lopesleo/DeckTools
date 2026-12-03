@@ -9,7 +9,8 @@ Decky Loader plugin for Steam Deck that helps manage game libraries and configur
 - **Depot management** via DepotDownloaderMod
 - **Steam emulator profiles** (Goldberg integration)
 - **Achievement generation** via SLScheevo (per-game and batch sync)
-- **Community fixes** — apply game-specific patches
+- **Community fixes** — fixes from lua.tools and Ryuu, with the launch options Proton needs set for you
+- **ProtonDB tier** — shown on each game's page
 - **Workshop content** downloads
 - **Auto-detect AppID** from Steam Store or library pages
 - **Game search** by name
@@ -66,7 +67,7 @@ Copy `plugin.json`, `main.py`, `package.json`, `dist/`, and `backend/` to the De
 | **DLCs**             | Manage DLC entries for a game                   |
 | **Goldberg**         | Toggle Goldberg Steam emulator profile          |
 | **Achievements**     | Generate achievement files via SLScheevo        |
-| **Fixes**            | Apply community game patches                    |
+| **Fixes**            | Apply community game patches (lua.tools sign-in by 6-character code, Ryuu cookie) |
 | **Linux Native Fix** | Set executable permissions on game files        |
 | **Repair ACF**       | Regenerate appmanifest                          |
 
@@ -127,6 +128,7 @@ DeckTools builds upon and integrates with several community projects:
 | Project                                                                    | Author            | Role                                                                                           |
 | -------------------------------------------------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------- |
 | [LuaToolsLinux](https://github.com/Star123451/LuaToolsLinux)               | Star123451        | Original project that inspired DeckTools. Core manifest handling and API logic derived from it |
+| [luatools-moon](https://github.com/swwayps/luatools-moon)                  | swwayps           | Multi-source manifest merge (`backend/smart_merge.py`) and its tests are adapted from its `smart_merge.lua` (AGPL-3.0) |
 | [SLSsteam](https://github.com/AceSLS/SLSsteam)                             | AceSLS        | Steam emulator — DeckTools manages its configuration, tokens, FakeAppIds, and DLCs             |
 | [SLScheevo](https://github.com/xamionex/SLScheevo)                         | xamionex          | Achievement file generator for SLSsteam-managed games                                          |
 | [ACCELA](https://github.com/nichelimux/ACCELA)                             | nichelimux        | Dependency installer and package manager (Goldberg, DepotDownloader, .NET)                     |
@@ -142,4 +144,8 @@ This tool is provided for educational and personal use only. Users are responsib
 
 ## License
 
-MIT
+[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0-only).
+
+Releases up to v0.6.1 were published under the MIT License. From v0.7.0 on,
+DeckTools is AGPL-3.0, because it includes code adapted from
+[luatools-moon](https://github.com/swwayps/luatools-moon), which is AGPL-3.0.

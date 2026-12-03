@@ -15,6 +15,40 @@ function parseResult<T = any>(raw: string): T {
 }
 
 // Platform
+export interface RuntimeInfo {
+  success: boolean;
+  flavor: "slsteam-moon" | "enter-the-wired" | "none";
+  supportsNativeDownload: boolean;
+  engineSetting: "ddm" | "steam";
+  engine: "ddm" | "steam";
+}
+
+export const getRuntimeInfo = async (): Promise<RuntimeInfo> =>
+  parseResult(await call<[], string>("get_runtime_info"));
+
+export const setDownloadEngine = async (engine: "ddm" | "steam") =>
+  parseResult(await call<[string], string>("set_download_engine", engine));
+
+export const getNativeInstallProgress = async (appid: number) =>
+  parseResult(await call<[number], string>("get_native_install_progress", appid));
+
+export const startRuntimeMigration = async () =>
+  parseResult(await call<[], string>("start_runtime_migration"));
+
+export const startRuntimeRevert = async () =>
+  parseResult(await call<[], string>("start_runtime_revert"));
+
+export const getRuntimeMigrationStatus = async () =>
+  parseResult(await call<[], string>("get_runtime_migration_status"));
+
+export interface DepotPins { depot: number; versions: string[]; pinned: string; }
+
+export const getManifestPins = async (appid: number): Promise<{ success: boolean; locked: boolean; depots: DepotPins[]; error?: string }> =>
+  parseResult(await call<[number], string>("get_manifest_pins", appid));
+
+export const setManifestPin = async (appid: number, depot: number, gid: string, locked: boolean) =>
+  parseResult(await call<[number, number, string, boolean], string>("set_manifest_pin", appid, depot, gid, locked));
+
 export const getPlatformSummary = async () =>
   parseResult(await call<[], string>("get_platform_summary"));
 
@@ -52,6 +86,64 @@ export const loadMorrenusKey = async () =>
 export const searchMorrenus = async (query: string) =>
   parseResult(await call<[string], string>("search_morrenus", query));
 
+export type SourceStatus =
+  | "available" | "missing" | "locked" | "unauthorized" | "rate_limited" | "error";
+
+export interface SourceAvailability {
+  name: string;
+  status: SourceStatus;
+  code: number | null;
+  lockReason: "" | "missing_key" | "missing_cookie";
+}
+
+export const checkApisForApp = async (appid: number, force = false) =>
+  parseResult<{ success: boolean; apis?: SourceAvailability[]; error?: string }>(
+    await call<[number, boolean], string>("check_apis_for_app", appid, force));
+
+export interface HubcapStats {
+  success: boolean;
+  errorType?: "missing_key" | "rejected" | "unreachable";
+  username?: string;
+  dailyUsage?: number | null;
+  dailyLimit?: number | null;
+  expiresAt?: string;
+}
+
+export const getHubcapStats = async () =>
+  parseResult<HubcapStats>(await call<[], string>("get_hubcap_stats"));
+
+export interface SourceEntry {
+  index: number;
+  name: string;
+  url: string;
+  enabled: boolean;
+  builtinId: string;
+  custom: boolean;
+  lockReason: "" | "missing_key" | "missing_cookie";
+}
+
+type SourceListResult = { success: boolean; apis?: SourceEntry[]; error?: string };
+
+export const getAllApis = async () =>
+  parseResult<SourceListResult>(await call<[], string>("get_all_apis"));
+
+export const addCustomApi = async (name: string, url: string,
+  successCode?: number, unavailableCode?: number) =>
+  parseResult<SourceListResult>(await call<[string, string, number | null, number | null], string>(
+    "add_custom_api", name, url, successCode ?? null, unavailableCode ?? null));
+
+export const toggleApi = async (index: number, enabled: boolean) =>
+  parseResult<SourceListResult>(await call<[number, boolean], string>("toggle_api", index, enabled));
+
+export const renameApi = async (index: number, name: string) =>
+  parseResult<SourceListResult>(await call<[number, string], string>("rename_api", index, name));
+
+export const removeApi = async (index: number) =>
+  parseResult<SourceListResult>(await call<[number], string>("remove_api", index));
+
+export const reorderApis = async (order: number[]) =>
+  parseResult<SourceListResult>(await call<[number[]], string>("reorder_apis", order));
+
 export const checkGameUpdate = async (appid: number) =>
   parseResult(await call<[number], string>("check_game_update", appid));
 
@@ -64,6 +156,12 @@ export const getDownloadStatus = async (appid: number) =>
 
 export const getActiveDownloads = async () =>
   parseResult(await call<[], string>("get_active_downloads"));
+
+export const getSmartSources = async () =>
+  parseResult(await call<[], string>("get_smart_sources"));
+
+export const setSmartSources = async (enabled: boolean) =>
+  parseResult(await call<[boolean], string>("set_smart_sources", enabled));
 
 export const cancelDownload = async (appid: number) =>
   parseResult(await call<[number], string>("cancel_download", appid));
@@ -203,6 +301,74 @@ export const applyGameFix = async (
       gameName,
     ),
   );
+
+export interface CatalogFix {
+  source: "luatools" | "ryuu";
+  id: string;
+  title: string;
+  description: string;
+  category: "voices38" | "bypass" | "online_fix" | "freetp" | "other";
+  tags: string[];
+  size: string;
+  createdAt: string;
+}
+
+export interface ProtonStatus {
+  success: boolean;
+  forcedTool: string;
+  protonForced: boolean;
+  hasLinuxBuild: boolean | null;
+  runsOnProton: boolean;
+  needsForcedProton: boolean;
+}
+
+export interface FixLaunchOptions {
+  success: boolean;
+  error?: string;
+  current: string;
+  launchOptions: string;
+  changed: boolean;
+  apply: boolean;
+  launcher: string;
+  overrides: string;
+}
+
+export const applyCatalogFix = async (
+  appid: number,
+  source: string,
+  fixId: string,
+  fixType: string,
+  gameName: string,
+) =>
+  parseResult(
+    await call<[number, string, string, string, string], string>(
+      "apply_catalog_fix", appid, source, fixId, fixType, gameName,
+    ),
+  );
+
+export const getProtonStatus = async (appid: number): Promise<ProtonStatus> =>
+  parseResult(await call<[number], string>("get_proton_status", appid));
+
+export const getFixLaunchOptions = async (appid: number): Promise<FixLaunchOptions> =>
+  parseResult(await call<[number], string>("get_fix_launch_options", appid));
+
+export const getClearFixLaunchOptions = async (appid: number) =>
+  parseResult(await call<[number], string>("get_clear_fix_launch_options", appid));
+
+export const getProtondbStatus = async (appid: number) =>
+  parseResult(await call<[number], string>("get_protondb_status", appid));
+
+export const luaToolsSignIn = async (code: string) =>
+  parseResult(await call<[string], string>("lua_tools_sign_in", code));
+
+export const getLuaToolsStatus = async () =>
+  parseResult(await call<[], string>("get_lua_tools_status"));
+
+export const clearLuaToolsAuth = async () =>
+  parseResult(await call<[], string>("clear_lua_tools_auth"));
+
+export const clearRyuCookie = async () =>
+  parseResult(await call<[], string>("clear_ryu_cookie"));
 
 export const getApplyFixStatus = async (appid: number) =>
   parseResult(await call<[number], string>("get_apply_fix_status", appid));

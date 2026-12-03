@@ -13,7 +13,7 @@ from config import (
     HTTP_PROXY_TIMEOUT_SECONDS,
 )
 from http_client import ensure_http_client
-from paths import backend_path, data_path
+from paths import backend_path, data_path, user_path
 from utils import count_apis, normalize_manifest_text, read_text, write_text
 
 try:
@@ -108,14 +108,20 @@ async def fetch_free_apis_now() -> dict:
         if not normalized:
             return {"success": False, "error": "Empty manifest"}
 
-        write_text(data_path(API_JSON_FILE), normalized)
         try:
-            data = json.loads(normalized)
-            count = len(data.get("api_list", []))
+            fresh = json.loads(normalized)
+            fresh_list = fresh.get("api_list", []) if isinstance(fresh, dict) else []
         except Exception:
-            count = normalized.count('"name"')
+            fresh_list = []
+        if not fresh_list:
+            return {"success": False, "error": "Empty manifest"}
 
-        return {"success": True, "count": count}
+        # Keep the user's order, toggles, custom sources and Hubcap key.
+        from sources import merge_refreshed
+        root = _load_catalog()
+        root["api_list"] = merge_refreshed(root["api_list"], fresh_list)
+        _save_catalog(root)
+        return {"success": True, "count": len(fresh_list)}
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
@@ -146,12 +152,41 @@ def save_ryu_cookie(cookie_content: str) -> dict:
     try:
         from paths import data_path
         path = data_path("ryuu_cookie.txt")
-        clean_cookie = cookie_content.strip()
-        if clean_cookie and not clean_cookie.startswith("session="):
-            clean_cookie = f"session={clean_cookie}"
+        from sources import normalize_ryuu_cookie
+        clean_cookie = normalize_ryuu_cookie(cookie_content)
+        if not clean_cookie:
+            return {"success": False, "error": "invalid_cookie"}
         with open(path, "w", encoding="utf-8") as f:
             f.write(clean_cookie)
         return {"success": True, "message": "Cookie saved successfully"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def ryuu_headers() -> dict:
+    """Browser-like headers carrying the saved Ryuu session ({} when none is saved)."""
+    cookie = load_ryu_cookie()
+    if not cookie:
+        return {}
+    return {
+        "Cookie": cookie,
+        "Referer": "https://generator.ryuu.lol/",
+        "Authority": "generator.ryuu.lol",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Upgrade-Insecure-Requests": "1",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "same-origin",
+    }
+
+
+def clear_ryu_cookie() -> dict:
+    try:
+        from paths import data_path
+        path = data_path("ryuu_cookie.txt")
+        if os.path.exists(path):
+            os.remove(path)
+        return {"success": True}
     except Exception as e:
         return {"success": False, "error": str(e)}
 
@@ -411,7 +446,7 @@ async def check_game_update(appid: int) -> dict:
             # Using SteamCMD here would create a baseline that matches current remote,
             # making the comparison trivially equal and masking real pending updates.
             from steam_utils import detect_steam_install_path
-            steam_path = detect_steam_install_path() or "/home/deck/.local/share/Steam"
+            steam_path = detect_steam_install_path() or user_path(".local/share/Steam")
             depotcache_dir = os.path.join(steam_path, "depotcache")
             remote_manifests_for_baseline = await _fetch_steamcmd_manifests(appid)
             depot_ids = list(remote_manifests_for_baseline.keys())
@@ -454,3 +489,136 @@ async def check_game_update(appid: int) -> dict:
         }
     except Exception as e:
         return {"success": False, "error": str(e)}
+
+
+# ---------------------------------------------------------------------------
+# Source catalog editing (Settings)
+# ---------------------------------------------------------------------------
+
+def _load_catalog() -> Dict[str, Any]:
+    """The whole api.json, disabled sources included."""
+    text = read_text(data_path(API_JSON_FILE))
+    try:
+        root = json.loads(normalize_manifest_text(text) or text or "{}")
+    except Exception:
+        root = {}
+    if not isinstance(root, dict):
+        root = {}
+    if not isinstance(root.get("api_list"), list):
+        root["api_list"] = []
+    return root
+
+
+def _save_catalog(root: Dict[str, Any]) -> None:
+    """Write api.json atomically: its order is the merge priority."""
+    path = data_path(API_JSON_FILE)
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(root, handle, indent=4)
+    os.replace(tmp, path)
+
+
+def _has_ryuu_cookie() -> bool:
+    return bool(load_ryu_cookie().strip())
+
+
+def get_all_apis() -> dict:
+    """Every source with its state, for the Settings list. No secrets."""
+    try:
+        from sources import describe
+        return {"success": True,
+                "apis": describe(_load_catalog()["api_list"], _has_ryuu_cookie())}
+    except Exception as exc:
+        return {"success": False, "error": str(exc), "apis": []}
+
+
+def _edit_catalog(edit) -> dict:
+    """Apply a pure edit from sources.py, save, and return the new list."""
+    from sources import SourceEditError, describe
+    try:
+        root = _load_catalog()
+        root["api_list"] = edit(root["api_list"])
+        _save_catalog(root)
+        return {"success": True,
+                "apis": describe(root["api_list"], _has_ryuu_cookie())}
+    except SourceEditError as exc:
+        return {"success": False, "error": str(exc)}
+    except Exception as exc:
+        logger.warning(f"DeckTools: api.json edit failed: {exc}")
+        return {"success": False, "error": str(exc)}
+
+
+def add_custom_api(name: str, url: str, success_code: Any = None,
+                   unavailable_code: Any = None) -> dict:
+    from sources import add_custom
+    return _edit_catalog(lambda apis: add_custom(apis, name, url, success_code, unavailable_code))
+
+
+def toggle_api(index: int, enabled: bool) -> dict:
+    from sources import set_enabled
+    return _edit_catalog(lambda apis: set_enabled(apis, index, enabled))
+
+
+def rename_api(index: int, name: str) -> dict:
+    from sources import rename
+    return _edit_catalog(lambda apis: rename(apis, index, name))
+
+
+def remove_api(index: int) -> dict:
+    from sources import remove
+    return _edit_catalog(lambda apis: remove(apis, index))
+
+
+def reorder_apis(order: list) -> dict:
+    from sources import reorder
+    return _edit_catalog(lambda apis: reorder(apis, order))
+
+
+# ---------------------------------------------------------------------------
+# Hubcap account stats
+# ---------------------------------------------------------------------------
+
+async def get_hubcap_stats() -> dict:
+    """Usage of the configured Hubcap key.
+
+    ``errorType`` tells a key the server rejected ("rejected") apart from a
+    server we could not reach or that failed ("unreachable"), so the UI does
+    not blame the key for an outage.
+    """
+    key = _get_morrenus_key()
+    if not key:
+        return {"success": False, "errorType": "missing_key"}
+    try:
+        from urllib.parse import quote
+        client = await ensure_http_client("HubcapStats")
+        resp = await client.get(
+            f"https://hubcapmanifest.com/api/v1/user/stats?api_key={quote(key)}",
+            timeout=10,
+        )
+    except Exception:
+        return {"success": False, "errorType": "unreachable"}
+
+    if resp.status_code in (401, 403):
+        return {"success": False, "errorType": "rejected", "status": resp.status_code}
+    if resp.status_code != 200:
+        return {"success": False, "errorType": "unreachable", "status": resp.status_code}
+    try:
+        data = resp.json()
+    except Exception:
+        return {"success": False, "errorType": "unreachable"}
+    if not isinstance(data, dict):
+        return {"success": False, "errorType": "unreachable"}
+
+    def _int(value):
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    return {
+        "success": True,
+        "username": str(data.get("username") or ""),
+        "dailyUsage": _int(data.get("daily_usage")),
+        "dailyLimit": _int(data.get("daily_limit")),
+        "expiresAt": str(data.get("api_key_expires_at") or ""),
+    }

@@ -16,7 +16,7 @@ import {
   cancelWorkshopDownload,
   startDownload,
 } from "../api";
-import { useT } from "../i18n";
+import { useT, formatDownloadError } from "../i18n";
 
 interface ActiveDownload {
   appid: number;
@@ -40,6 +40,7 @@ export function Downloads() {
 
   const statusLabel = (status: string): string => {
     if (status === "downloading") return t("statusDownloading");
+    if (status === "aggregating") return t("statusAggregating");
     if (status === "checking") return t("statusChecking");
     if (status === "processing") return t("statusProcessing");
     if (status === "configuring") return t("statusConfiguring");
@@ -163,7 +164,7 @@ export function Downloads() {
                 )}
                 {d.error && (
                   <div style={{ fontSize: "11px", color: "#ff4444" }}>
-                    {d.error}
+                    {formatDownloadError(t, d.error)}
                   </div>
                 )}
                 {!["done", "failed", "cancelled"].includes(d.status) && (

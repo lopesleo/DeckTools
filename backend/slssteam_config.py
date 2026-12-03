@@ -79,17 +79,109 @@ def read_config() -> Dict[str, Any]:
 
 
 def write_config(data: Dict[str, Any]) -> None:
-    _write_yaml(get_slssteam_config_path(), data)
+    """Set each top-level scalar in ``data``; lists and nested blocks are kept."""
+    for key, value in data.items():
+        set_value(key, value)
 
 
 def get_value(key: str, default: Any = None) -> Any:
     return read_config().get(key, default)
 
 
+def _scalar(value: Any) -> str:
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return str(value)
+
+
+def set_top_level_scalar(text: str, key: str, value: Any) -> str:
+    """Set ``key: value`` at the top level of a config.yaml text, keeping everything else.
+
+    The old writer rewrote the whole file as flat ``key: value`` pairs, which
+    destroyed lists (AdditionalApps) and nested maps (DlcData, ManifestPins).
+    """
+    lines = text.splitlines(keepends=True)
+    wanted = f"{key}: {_scalar(value)}\n"
+    for i, line in enumerate(lines):
+        if _is_top_key(line) and _key_of(line).lower() == key.lower():
+            lines[i] = wanted
+            return "".join(lines)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    return "".join(lines) + wanted
+
+
+def _is_top_key(line: str) -> bool:
+    return bool(line.strip()) and line[:1] not in (" ", "\t", "#", "-") and ":" in line
+
+
+def _key_of(line: str) -> str:
+    return line.split(":", 1)[0].strip()
+
+
+def _is_body(line: str) -> bool:
+    """Indented lines, list items and blank lines belong to the block above."""
+    return not line.strip() or line[:1] in (" ", "\t", "-")
+
+
+def replace_top_level_block(text: str, key: str, block: str) -> str:
+    """Replace the top-level ``key:`` and its body with ``block`` ("" removes it)."""
+    if block and not block.endswith("\n"):
+        block += "\n"
+    lines = text.splitlines(keepends=True)
+    out, i, replaced = [], 0, False
+    while i < len(lines):
+        line = lines[i]
+        if _is_top_key(line) and _key_of(line) == key:
+            i += 1
+            while i < len(lines) and _is_body(lines[i]):
+                i += 1
+            if block and not replaced:
+                out.append(block)
+            replaced = True
+            continue
+        out.append(line)
+        i += 1
+    if block and not replaced:
+        if out and not out[-1].endswith("\n"):
+            out[-1] += "\n"
+        out.append(block)
+    return "".join(out)
+
+
+def top_level_block(text: str, key: str) -> str:
+    """The body under a top-level ``key:`` ("" if absent)."""
+    lines = text.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if _is_top_key(line) and _key_of(line) == key:
+            body = []
+            for nxt in lines[i + 1:]:
+                if not _is_body(nxt):
+                    break
+                body.append(nxt)
+            return "".join(body)
+    return ""
+
+
+def _edit_config_text(edit) -> None:
+    path = get_slssteam_config_path()
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            text = fh.read()
+    except FileNotFoundError:
+        text = ""
+    new = edit(text)
+    if new == text:
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(new)
+    os.replace(tmp, path)
+
+
 def set_value(key: str, value: Any) -> None:
-    cfg = read_config()
-    cfg[key] = value
-    write_config(cfg)
+    _edit_config_text(lambda text: set_top_level_scalar(text, key, value))
 
 
 # ---------------------------------------------------------------------------

@@ -27,7 +27,7 @@ import {
 } from "../api";
 import { showLibraryPicker } from "../components/LibraryPickerModal";
 import { ROUTE_GAME_DETAIL, ROUTE_SETTINGS, ROUTE_DOWNLOADS } from "../routes";
-import { useT } from "../i18n";
+import { useT, formatDownloadError } from "../i18n";
 import { toaster } from "@decky/api";
 
 interface SearchResult {
@@ -151,7 +151,7 @@ export function GameList() {
           if (phase === "done") {
             if (pollRef.current) clearInterval(pollRef.current);
             pollRef.current = null;
-            setAddStatus(t("doneRestartSteam"));
+            setAddStatus(st.nativeInstall ? t("nativeProvisioned") : t("doneRestartSteam"));
             setActiveDownloadId(null);
             setActiveDownloadPhase("");
             setDownloadPct(0); setDownloadSpeed(0); setDownloadBytes({ read: 0, total: 0 });
@@ -160,7 +160,7 @@ export function GameList() {
           } else if (phase === "failed") {
             if (pollRef.current) clearInterval(pollRef.current);
             pollRef.current = null;
-            setAddStatus(st.error || t("downloadFailed"));
+            setAddStatus(formatDownloadError(t, st.error));
             setActiveDownloadId(null);
             setActiveDownloadPhase("");
             setDownloadPct(0); setDownloadSpeed(0); setDownloadBytes({ read: 0, total: 0 });
@@ -176,15 +176,9 @@ export function GameList() {
             setActiveDownloadPhase(phase);
 
             if (phase === "depot_download") {
-              // depotPercent is per-depot (0-100). Compute overall % from "Depot X/Y" in depotProgress.
-              const depotPct = st.depotPercent || 0;
-              const m = (st.depotProgress || "").match(/Depot\s+(\d+)\/(\d+)/);
-              let overallPct = depotPct;
-              if (m) {
-                const cur = parseInt(m[1]);
-                const tot = parseInt(m[2]);
-                if (tot > 0) overallPct = ((cur - 1) + depotPct / 100) / tot * 100;
-              }
+              // depotPercent is already the overall percent across all depots,
+              // weighted by size and never moving backwards (backend).
+              const overallPct = st.depotPercent || 0;
               setDownloadPct(Math.min(100, Math.max(0, Math.round(overallPct))));
               // No reliable byte data during depot phase — clear to avoid showing stale values
               setDownloadBytes({ read: 0, total: 0 });
