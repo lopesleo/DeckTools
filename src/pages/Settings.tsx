@@ -31,6 +31,7 @@ import { useT, getLanguage, setLanguage } from "../i18n";
 import { SourceManager } from "../components/SourceManager";
 import { HubcapStatus } from "../components/HubcapStatus";
 import { LuaToolsAccount } from "../components/LuaToolsAccount";
+import { RuntimeSettings } from "../components/RuntimeSettings";
 
 export function Settings() {
   const t = useT();
@@ -198,6 +199,10 @@ export function Settings() {
           </ButtonItem>
         </PanelSectionRow>
         <HubcapStatus />
+      </PanelSection>
+
+      <PanelSection title={t("runtime")}>
+        <RuntimeSettings toast={(title, body) => toast(title, body)} />
       </PanelSection>
 
       <PanelSection title={t("fixAccounts")}>

@@ -2472,6 +2472,16 @@ async def _finalize_install(appid: int, target_library_path: str, source_label: 
     if _is_download_cancelled(appid):
         raise RuntimeError("cancelled")
 
+    # Engine "steam" (opt-in, slsteam-moon only): the .lua and manifests are
+    # provisioned, so Steam downloads the content itself, writes the ACF and
+    # gets the keys from the runtime.  No DDM, no hand-written ACF.
+    from runtime import current_engine
+    if current_engine() == "steam":
+        logger.info(f"DeckTools: {appid} provisioned for a native Steam install")
+        _set_download_state(appid, {"status": "done", "success": True, "api": name,
+                                    "nativeInstall": True})
+        return
+
     _set_download_state(appid, {"status": "depot_download", "depotProgress": "Preparing..."})
     try:
         lua_path = _get_download_state(appid).get("installedPath", "")

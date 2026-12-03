@@ -20,7 +20,9 @@ Nada abaixo foi testado em Deck/Bazzite: só testes de unidade (`tests/`), build
 | H — downloader | feito | `download_progress.py`, `downloads.py` |
 | D — fixes | feito, **com desvios** (abaixo) | `fixes.py`, `fix_catalog.py`, `lua_tools_auth.py`, `fix_log.py` |
 | E+F — Proton + ProtonDB | feito | `proton.py`, `fixes.py`, `fixLaunch.ts`, `ProtonDbBadge.tsx` |
-| C — download pela Steam | **não iniciado**: depende das perguntas da fase C0, que só um Deck real responde | — |
+| C0 — detecção do runtime | feito | `runtime.py`, `RuntimeSettings.tsx` |
+| C1 — motor "Steam" | feito, **opt-in** e só com slsteam-moon; o padrão continua DDM | `runtime.py`, `downloads._finalize_install`, `NativeInstall.tsx` |
+| C2–C4 — migrar o runtime, pinning, aposentar o DDM | **não feito, de propósito**: C2 mexe no boot do Steam e depende das respostas da C0 em Deck real | — |
 
 Desvios do bloco D, verificados contra os serviços em 03/12/2026:
 
@@ -513,7 +515,8 @@ def get_runtime_info() -> dict        # {flavor, version, injection, supportsNat
 Sinais de detecção (todos baratos, sem rede):
 
 - `~/.local/share/SLSsteam/path/steam` existindo e contendo `# slsteam-moon wrapper`;
-- `~/.local/share/SLSsteam/library-inject.so` (o enter-the-wired não tem);
+- ~~`~/.local/share/SLSsteam/library-inject.so`~~ — **não serve**: o `setup.sh` atual do
+  slsteam-moon apaga esse arquivo (verificado em 03/12/2026);
 - tag `X-SLSteamMoon-Patched=true` nos `.desktop`;
 - a nossa injeção atual: patch `LD_AUDIT` no `steam.sh` (enter-the-wired).
 
@@ -523,8 +526,14 @@ o slsteam-moon oferece mesmo o botão Instalar para um app não possuído?
 
 ### Fase C1 — caminho de provisionamento (dual-path)
 
-Novo `backend/provision.py`, o análogo do `publish_preview` deles. Dado o resultado do merge do
-bloco A, escreve:
+> **Implementado sem `provision.py`** (03/12/2026): o `manifestbind.cpp` do slsteam-moon lê
+> `<steam_root>/depotcache/<depot>_<gid>.manifest` e o `.lua` de `stplug-in/` — exatamente o que o
+> pipeline do bloco A já grava. O `~/.config/SLSsteam/manifests/` é o arquivo interno do runtime
+> (`ManifestStore`), que ele mesmo mantém. Então o motor "steam" só pula DDM/ACF/Proton e entrega
+> para a Steam (`SteamClient.Installs.OpenInstallWizard` + progresso lido do ACF).
+
+Plano original — novo `backend/provision.py`, o análogo do `publish_preview` deles. Dado o resultado
+do merge do bloco A, escreveria:
 
 | Alvo                                                    | Conteúdo                             |
 | ------------------------------------------------------- | ------------------------------------- |

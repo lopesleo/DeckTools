@@ -130,6 +130,26 @@ class Plugin:
         except Exception as exc:
             return _j({"success": False, "error": str(exc)})
 
+    async def get_runtime_info(self) -> str:
+        from runtime import get_runtime_info
+        try:
+            return _j(get_runtime_info())
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
+    async def set_download_engine(self, engine: str) -> str:
+        from runtime import set_engine_setting
+        return _j(set_engine_setting(engine))
+
+    async def get_native_install_progress(self, appid: int) -> str:
+        import asyncio
+        from runtime import native_install_progress
+        try:
+            loop = asyncio.get_running_loop()
+            return _j(await loop.run_in_executor(None, native_install_progress, appid))
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
     async def get_platform_summary(self) -> str:
         from paths import get_platform_summary
         return _j(get_platform_summary())

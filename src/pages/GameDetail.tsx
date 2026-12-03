@@ -61,6 +61,7 @@ import { useT, formatDownloadError } from "../i18n";
 import { showLibraryPicker } from "../components/LibraryPickerModal";
 import { SourceAvailability } from "../components/SourceAvailability";
 import { ProtonDbBadge } from "../components/ProtonDbBadge";
+import { NativeInstall } from "../components/NativeInstall";
 import { signInToLuaTools } from "../components/LuaToolsAccount";
 import { applyFixLaunchOptions, clearFixLaunchOptions } from "../fixLaunch";
 
@@ -219,7 +220,7 @@ export function GameDetail({ appid }: GameDetailProps) {
         if (status.state.status === "done") {
           setHasLua(true);
           setUpdateStatus(null);
-          toast(t("toastDownloadComplete"), gameName);
+          toast(status.state.nativeInstall ? t("nativeProvisioned") : t("toastDownloadComplete"), gameName);
         } else if (status.state.status === "failed") {
           toast(t("toastDownloadFailed"),
             formatDownloadError(t, status.state.error, "") || gameName, 5000);
@@ -836,7 +837,10 @@ export function GameDetail({ appid }: GameDetailProps) {
             ) : null}
           </>
         )}
-        {downloadState?.status === "done" && (
+        {downloadState?.status === "done" && downloadState.nativeInstall && (
+          <NativeInstall appid={appid} />
+        )}
+        {downloadState?.status === "done" && !downloadState.nativeInstall && (
           <PanelSectionRow>
             <div style={{ color: "#00cc00", fontSize: "12px" }}>
               {t("downloadComplete")}

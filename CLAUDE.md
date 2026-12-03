@@ -38,6 +38,7 @@ backend/             Toda a lógica (stdlib pura)
   fix_log.py         Leitura do log de fix na pasta do jogo (puro)
   lua_tools_auth.py  Sessão do lua.tools por código de 6 caracteres
   proton.py          CompatToolMapping, LaunchOptions, WINEDLLOVERRIDES, launcher do crack (puro + leitura)
+  runtime.py         Runtime do SLSsteam (enter-the-wired | slsteam-moon) e motor de download (ddm | steam)
   slssteam_ops.py    config.yaml do SLSsteam: tokens, DLCs, FakeAppId, Headcrab
   api_manifest.py    api.json, credenciais Hubcap/Ryuu, busca de jogos
   http_client.py     Cliente HTTP async sobre urllib (substitui httpx)

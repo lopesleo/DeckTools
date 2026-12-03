@@ -506,4 +506,9 @@ def get_platform_summary() -> dict:
     }
     if summary["slssteam_installed"]:
         summary["slssteam_injection"] = verify_slssteam_injected()
+    try:
+        from runtime import detect_slssteam_flavor
+        summary["slssteam_flavor"] = detect_slssteam_flavor()
+    except Exception:
+        summary["slssteam_flavor"] = "unknown"
     return summary

@@ -151,7 +151,7 @@ export function GameList() {
           if (phase === "done") {
             if (pollRef.current) clearInterval(pollRef.current);
             pollRef.current = null;
-            setAddStatus(t("doneRestartSteam"));
+            setAddStatus(st.nativeInstall ? t("nativeProvisioned") : t("doneRestartSteam"));
             setActiveDownloadId(null);
             setActiveDownloadPhase("");
             setDownloadPct(0); setDownloadSpeed(0); setDownloadBytes({ read: 0, total: 0 });

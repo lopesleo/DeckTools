@@ -15,6 +15,23 @@ function parseResult<T = any>(raw: string): T {
 }
 
 // Platform
+export interface RuntimeInfo {
+  success: boolean;
+  flavor: "slsteam-moon" | "enter-the-wired" | "none";
+  supportsNativeDownload: boolean;
+  engineSetting: "ddm" | "steam";
+  engine: "ddm" | "steam";
+}
+
+export const getRuntimeInfo = async (): Promise<RuntimeInfo> =>
+  parseResult(await call<[], string>("get_runtime_info"));
+
+export const setDownloadEngine = async (engine: "ddm" | "steam") =>
+  parseResult(await call<[string], string>("set_download_engine", engine));
+
+export const getNativeInstallProgress = async (appid: number) =>
+  parseResult(await call<[number], string>("get_native_install_progress", appid));
+
 export const getPlatformSummary = async () =>
   parseResult(await call<[], string>("get_platform_summary"));
 
