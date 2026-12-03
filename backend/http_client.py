@@ -241,6 +241,24 @@ class NativeAsyncClient:
             None, self._sync_request, "HEAD", url, t, follow_redirects, {},
         )
 
+    # -- POST ---------------------------------------------------------------
+
+    async def post(
+        self, url: str, *, json_body: Any = None, data: bytes | None = None,
+        timeout: float | None = None, headers: Dict[str, str] | None = None,
+        **_: Any,
+    ) -> NativeResponse:
+        """POST raw bytes, or ``json_body`` encoded as JSON."""
+        t = timeout if timeout is not None else self._timeout
+        hdrs = dict(headers or {})
+        if json_body is not None:
+            data = json.dumps(json_body).encode("utf-8")
+            hdrs.setdefault("Content-Type", "application/json")
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None, self._sync_request, "POST", url, t, True, hdrs, data,
+        )
+
     # -- STREAM -------------------------------------------------------------
 
     def stream(
@@ -260,9 +278,9 @@ class NativeAsyncClient:
 
     def _sync_request(
         self, method: str, url: str, timeout: float,
-        follow_redirects: bool, headers: Dict[str, str],
+        follow_redirects: bool, headers: Dict[str, str], body: bytes | None = None,
     ) -> NativeResponse:
-        req = urllib.request.Request(url, method=method)
+        req = urllib.request.Request(url, data=body, method=method)
         req.add_header("User-Agent", "DeckTools/0.1")
         for k, v in headers.items():
             req.add_header(k, v)

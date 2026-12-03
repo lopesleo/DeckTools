@@ -30,6 +30,7 @@ import {
 import { useT, getLanguage, setLanguage } from "../i18n";
 import { SourceManager } from "../components/SourceManager";
 import { HubcapStatus } from "../components/HubcapStatus";
+import { LuaToolsAccount } from "../components/LuaToolsAccount";
 
 export function Settings() {
   const t = useT();
@@ -98,7 +99,7 @@ export function Settings() {
       refreshSources();
       toast(t("toastCookieSaved"));
     } else {
-      toast(t("toastError"), result.error || "", 4000);
+      toast(t("toastError"), result.error === "invalid_cookie" ? t("ryuCookieInvalid") : result.error || "", 4000);
     }
   };
 
@@ -197,6 +198,10 @@ export function Settings() {
           </ButtonItem>
         </PanelSectionRow>
         <HubcapStatus />
+      </PanelSection>
+
+      <PanelSection title={t("fixAccounts")}>
+        <LuaToolsAccount toast={(title, body) => toast(title, body)} />
       </PanelSection>
 
       <PanelSection title={t("apis")}>

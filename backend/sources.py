@@ -312,3 +312,26 @@ def describe(api_list: List[Dict[str, Any]], has_ryuu_cookie: bool) -> List[Dict
             "lockReason": credential_lock(api, has_ryuu_cookie),
         })
     return described
+
+
+def normalize_ryuu_cookie(raw: str) -> str:
+    """``session=<value>`` from whatever the user pasted, or "" if none is found.
+
+    Accepts what DevTools tends to copy: a full ``Cookie:`` header with other
+    sites' cookies, ``session=...`` alone, or the bare value.  Only the Ryuu
+    session is kept, so third-party cookies are never stored or sent.
+    """
+    text = str(raw or "").strip()
+    if text.lower().startswith("cookie:"):
+        text = text[len("cookie:"):].strip()
+    if not text or "\n" in text or "\r" in text:
+        return ""
+    if "=" in text:
+        for part in text.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name.strip() == "session" and value.strip():
+                return "session=" + value.strip()
+        return ""
+    if any(ch.isspace() for ch in text) or ";" in text:
+        return ""
+    return "session=" + text

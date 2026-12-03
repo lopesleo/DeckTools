@@ -32,10 +32,16 @@ backend/             Toda a lógica (stdlib pura)
   downloads.py       Manifests, depots, DepotDownloaderMod, reparo de ACF  (maior arquivo)
   smart_merge.py     Merge multi-fonte de .lua/.manifest (puro, sem I/O; testado em tests/)
   sources.py         Regras das fontes do api.json: built-ins, cadeado de credencial, sonda, edição (puro)
+  download_progress.py  Códigos de erro, peso por depot, barra monotônica (puro)
+  fixes.py           Fixes: catálogo, aplicar/remover, estado do Proton, launch options, ProtonDB
+  fix_catalog.py     Catálogos de fix lua.tools + Ryuu (parse puro + I/O)
+  fix_log.py         Leitura do log de fix na pasta do jogo (puro)
+  lua_tools_auth.py  Sessão do lua.tools por código de 6 caracteres
+  proton.py          CompatToolMapping, LaunchOptions, WINEDLLOVERRIDES, launcher do crack (puro + leitura)
   slssteam_ops.py    config.yaml do SLSsteam: tokens, DLCs, FakeAppId, Headcrab
   api_manifest.py    api.json, credenciais Hubcap/Ryuu, busca de jogos
   http_client.py     Cliente HTTP async sobre urllib (substitui httpx)
-  achievements.py    SLScheevo | goldberg.py | fixes.py | workshop.py | steamless.py
+  achievements.py    SLScheevo | goldberg.py | workshop.py | steamless.py
   installer.py       Instalador de dependências (enter-the-wired)
   steam_utils.py     Parser VDF, bibliotecas Steam, resolução de caminho de jogo
   config.py          Constantes (URLs de API, timeouts, nomes de arquivo)

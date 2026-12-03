@@ -13,7 +13,7 @@ import re
 import time
 from typing import Any, Dict
 
-from api_manifest import load_api_manifest, load_ryu_cookie
+from api_manifest import load_api_manifest, load_ryu_cookie, ryuu_headers
 from download_progress import error_code
 from config import (
     APPID_LOG_FILE,
@@ -1758,7 +1758,25 @@ def _chmod_linux_binaries(install_dir: str) -> None:
         logger.info(f"DeckTools: Set executable permissions on {chmod_count} files in {install_dir}")
 
 
-def _create_or_update_appmanifest(appid: int, install_dir: str, depots: list[dict], game_name: str = "", target_library_path: str = "") -> None:
+async def _fetch_public_buildid(appid: int) -> str:
+    """Public branch buildid from SteamCMD, or "0" when unknown."""
+    try:
+        client = await ensure_http_client("buildid")
+        resp = await client.get(f"https://api.steamcmd.net/v1/info/{appid}", timeout=10)
+        if resp.status_code == 200:
+            data = resp.json()
+            if data.get("status") == "success":
+                bid = (data.get("data", {}).get(str(appid), {}).get("depots", {})
+                       .get("branches", {}).get("public", {}).get("buildid"))
+                if bid:
+                    logger.info(f"DeckTools: Fetched buildid {bid} for {appid}")
+                    return str(bid)
+    except Exception as exc:
+        logger.warning(f"DeckTools: Failed to fetch buildid for {appid}: {exc}")
+    return "0"
+
+
+def _create_or_update_appmanifest(appid: int, install_dir: str, depots: list[dict], game_name: str = "", target_library_path: str = "", buildid: str = "0") -> None:
     """Create or overwrite the appmanifest ACF (matching ACCELA's _create_acf_file exactly).
 
     Key differences from previous version:
@@ -1795,19 +1813,9 @@ def _create_or_update_appmanifest(appid: int, install_dir: str, depots: list[dic
 
     # Fetch real buildid from SteamCMD API so Steam doesn't show "Update" button.
     # buildid=0 causes Steam to detect a version mismatch and set StateFlags 6.
-    buildid = "0"
-    try:
-        import httpx
-        resp = httpx.get(f"https://api.steamcmd.net/v1/info/{appid}", timeout=10)
-        if resp.status_code == 200:
-            data = resp.json()
-            if data.get("status") == "success":
-                bid = data.get("data", {}).get(str(appid), {}).get("depots", {}).get("branches", {}).get("public", {}).get("buildid")
-                if bid:
-                    buildid = str(bid)
-                    logger.info(f"DeckTools: Fetched buildid {buildid} for {appid}")
-    except Exception as exc:
-        logger.warning(f"DeckTools: Failed to fetch buildid for {appid}: {exc}")
+    # The real public buildid (fetched async by the caller) keeps Steam from
+    # seeing a version mismatch: buildid=0 makes it set StateFlags 6 ("Update").
+    buildid = str(buildid or "0")
 
     # InstalledDepots — populate with real depot/manifest data.
     # Empty causes UpdateResult 8 ("content still encrypted").
@@ -1982,13 +1990,15 @@ async def repair_appmanifest(appid: int) -> dict:
         depots = _parse_lua_depots(lua_path)
 
     # ACCELA original logic creates appmanifest
-    _create_or_update_appmanifest(
+    buildid = await _fetch_public_buildid(appid)
+    await asyncio.get_running_loop().run_in_executor(None, lambda: _create_or_update_appmanifest(
         appid,
         install_dir,
         depots,
         game_name,
-        target_library_path=found_lib_path
-    )
+        target_library_path=found_lib_path,
+        buildid=buildid
+    ))
 
     return {
         "success": True,
@@ -2062,18 +2072,9 @@ def _build_source_request(api: dict, appid: int) -> tuple[str, dict, int, int]:
             headers["Authorization"] = f"Bearer {token}"
 
     if "ryuu.lol" in url:
-        cookie = load_ryu_cookie()
-        if cookie:
-            headers.update({
-                "Cookie": cookie,
-                "Referer": "https://generator.ryuu.lol/",
-                "Authority": "generator.ryuu.lol",
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                "Upgrade-Insecure-Requests": "1",
-                "Sec-Fetch-Dest": "document",
-                "Sec-Fetch-Mode": "navigate",
-                "Sec-Fetch-Site": "same-origin",
-            })
+        ryuu = ryuu_headers()
+        if ryuu:
+            headers.update(ryuu)
         else:
             logger.warning("DeckTools: Ryuu API detected but ryuu_cookie.txt not found or empty!")
 
@@ -2494,7 +2495,10 @@ async def _finalize_install(appid: int, target_library_path: str, source_label: 
 
             # Create/overwrite appmanifest so Steam recognizes the game as installed
             try:
-                _create_or_update_appmanifest(appid, install_dir, depots, fetched_name, target_library_path)
+                buildid = await _fetch_public_buildid(appid)
+                await asyncio.get_running_loop().run_in_executor(
+                    None, _create_or_update_appmanifest,
+                    appid, install_dir, depots, fetched_name, target_library_path, buildid)
             except Exception as acf_exc:
                 logger.warning(f"DeckTools: appmanifest update error: {acf_exc}")
 
@@ -2726,16 +2730,9 @@ async def _download_zip_legacy(
 
             # Ryuu cookie injection
             if "ryuu.lol" in url:
-                cookie_content = load_ryu_cookie()
-                if cookie_content:
-                    headers["Cookie"] = cookie_content
-                    headers["Referer"] = "https://generator.ryuu.lol/"
-                    headers["Authority"] = "generator.ryuu.lol"
-                    headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-                    headers["Upgrade-Insecure-Requests"] = "1"
-                    headers["Sec-Fetch-Dest"] = "document"
-                    headers["Sec-Fetch-Mode"] = "navigate"
-                    headers["Sec-Fetch-Site"] = "same-origin"
+                ryuu = ryuu_headers()
+                if ryuu:
+                    headers.update(ryuu)
                 else:
                     logger.warning("DeckTools: Ryuu API detected but ryuu_cookie.txt not found or empty!")
 

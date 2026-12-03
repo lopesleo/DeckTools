@@ -33,6 +33,10 @@ import {
   unfixGame,
   getUnfixStatus,
   applyLinuxNativeFix,
+  applyCatalogFix,
+  getProtonStatus,
+  CatalogFix,
+  ProtonStatus,
   uninstallGameFull,
   fetchAppName,
   repairAppmanifest,
@@ -56,6 +60,9 @@ import {
 import { useT, formatDownloadError } from "../i18n";
 import { showLibraryPicker } from "../components/LibraryPickerModal";
 import { SourceAvailability } from "../components/SourceAvailability";
+import { ProtonDbBadge } from "../components/ProtonDbBadge";
+import { signInToLuaTools } from "../components/LuaToolsAccount";
+import { applyFixLaunchOptions, clearFixLaunchOptions } from "../fixLaunch";
 
 interface GameDetailProps {
   appid: number;
@@ -97,6 +104,7 @@ export function GameDetail({ appid }: GameDetailProps) {
   const [fixes, setFixes] = useState<any>(null);
   const [fixStatus, setFixStatus] = useState<any>(null);
   const [installedFixes, setInstalledFixes] = useState<InstalledFix[]>([]);
+  const [protonStatus, setProtonStatus] = useState<ProtonStatus | null>(null);
   const [confirmUninstall, setConfirmUninstall] = useState(false);
   const [showAdvancedOptions, setShowAdvancedOptions] = useState(false);
   const [removeCompatdata, setRemoveCompatdata] = useState(false);
@@ -236,8 +244,12 @@ export function GameDetail({ appid }: GameDetailProps) {
         if (status.state.status === "done") {
           toast(t("toastSuccess"), gameName);
           loadInstalledFixes();
+          const outcome = await applyFixLaunchOptions(appid);
+          if (outcome === "applied") toast(t("fixLaunchOptionsSet"), gameName, 5000);
+          else if (outcome === "failed") toast(t("toastError"), t("fixLaunchOptionsFailed"), 5000);
         } else if (status.state.status === "failed") {
-          toast(t("toastError"), status.state.error || gameName, 5000);
+          if (status.state.errorCode) handleFixError(status.state.errorCode, status.state.source || "");
+          else toast(t("toastError"), status.state.error || gameName, 5000);
         }
       }
     }, 1000);
@@ -392,7 +404,9 @@ export function GameDetail({ appid }: GameDetailProps) {
     setBusy("");
     if (result.success) {
       setFixes(result);
-      const hasAny = result.genericFix?.available || result.onlineFix?.available;
+      getProtonStatus(appid).then((p) => { if (p?.success) setProtonStatus(p); });
+      const hasAny = result.genericFix?.available || result.onlineFix?.available
+        || (result.catalog?.length ?? 0) > 0;
       toast(
         hasAny ? t("toastFixesFound") : t("toastNoFixes"),
         gameName,
@@ -419,6 +433,27 @@ export function GameDetail({ appid }: GameDetailProps) {
     }
   };
 
+  const handleFixError = (code: string, source: string) => {
+    if (code === "authentication" && source === "luatools") {
+      toast(t("fixNeedsLuaTools"), gameName, 5000);
+      signInToLuaTools(t, (title, body) => toast(title, body), () => toast(t("fixTryAgain"), gameName));
+    } else if (code === "authentication" && source === "ryuu") {
+      toast(t("toastError"), t("fixNeedsRyuu"), 6000);
+    } else {
+      toast(t("toastError"), t(`fixErr_${code}`), 5000);
+    }
+  };
+
+  const handleApplyCatalogFix = async (fix: CatalogFix) => {
+    const label = `${t(`fixCat_${fix.category}`)} (${fix.source === "luatools" ? "lua.tools" : "Ryuu"})`;
+    const result = await applyCatalogFix(appid, fix.source, fix.id, label, gameName);
+    if (result.success) {
+      setFixStatus({ status: "queued" });
+    } else {
+      handleFixError(result.errorCode || "download_unavailable", fix.source);
+    }
+  };
+
   const handleCancelFix = async () => {
     await cancelApplyFix(appid);
     setFixStatus((prev: any) => ({ ...prev, status: "cancelled" }));
@@ -438,6 +473,9 @@ export function GameDetail({ appid }: GameDetailProps) {
             setBusy("");
             toast(t("toastFixRemoved", status.state.filesRemoved || 0), gameName);
             loadInstalledFixes();
+            // Other fixes still applied: recompute from what is left; otherwise restore.
+            if (fixDate && installedFixes.length > 1) await applyFixLaunchOptions(appid);
+            else if (await clearFixLaunchOptions(appid)) toast(t("fixLaunchOptionsCleared"), gameName);
           } else if (status.state.status === "failed") {
             clearInterval(poll);
             setBusy("");
@@ -675,6 +713,7 @@ export function GameDetail({ appid }: GameDetailProps) {
             {gameSize > 0 && ` — ${formatSize(gameSize)}`}
           </div>
         </PanelSectionRow>
+        <ProtonDbBadge appid={appid} />
         {installPath && (
           <PanelSectionRow>
             <div
@@ -984,7 +1023,24 @@ export function GameDetail({ appid }: GameDetailProps) {
                 disabled={!!isFixInProgress}
               />
             )}
-            {!fixes.genericFix?.available && !fixes.onlineFix?.available && (
+            {protonStatus?.needsForcedProton && (fixes.catalog?.length ?? 0) > 0 && (
+              <PanelSectionRow>
+                <div style={{ color: "#ffaa00", fontSize: "12px" }}>
+                  {t("fixNeedsProton")}
+                </div>
+              </PanelSectionRow>
+            )}
+            {(fixes.catalog ?? []).map((fix: CatalogFix) => (
+              <ActionButton
+                key={`${fix.source}:${fix.id}`}
+                label={`${t(`fixCat_${fix.category}`)} · ${fix.source === "luatools" ? "lua.tools" : "Ryuu"}`
+                  + (fix.title ? ` · ${fix.title}` : "") + (fix.size ? ` (${fix.size})` : "")}
+                onClick={() => handleApplyCatalogFix(fix)}
+                disabled={!!isFixInProgress}
+              />
+            ))}
+            {!fixes.genericFix?.available && !fixes.onlineFix?.available
+              && !(fixes.catalog?.length) && (
               <PanelSectionRow>
                 <div style={{ color: "#8b929a", fontSize: "12px" }}>
                   {t("noFixesAvailable")}

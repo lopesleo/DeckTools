@@ -268,6 +268,74 @@ export const applyGameFix = async (
     ),
   );
 
+export interface CatalogFix {
+  source: "luatools" | "ryuu";
+  id: string;
+  title: string;
+  description: string;
+  category: "voices38" | "bypass" | "online_fix" | "freetp" | "other";
+  tags: string[];
+  size: string;
+  createdAt: string;
+}
+
+export interface ProtonStatus {
+  success: boolean;
+  forcedTool: string;
+  protonForced: boolean;
+  hasLinuxBuild: boolean | null;
+  runsOnProton: boolean;
+  needsForcedProton: boolean;
+}
+
+export interface FixLaunchOptions {
+  success: boolean;
+  error?: string;
+  current: string;
+  launchOptions: string;
+  changed: boolean;
+  apply: boolean;
+  launcher: string;
+  overrides: string;
+}
+
+export const applyCatalogFix = async (
+  appid: number,
+  source: string,
+  fixId: string,
+  fixType: string,
+  gameName: string,
+) =>
+  parseResult(
+    await call<[number, string, string, string, string], string>(
+      "apply_catalog_fix", appid, source, fixId, fixType, gameName,
+    ),
+  );
+
+export const getProtonStatus = async (appid: number): Promise<ProtonStatus> =>
+  parseResult(await call<[number], string>("get_proton_status", appid));
+
+export const getFixLaunchOptions = async (appid: number): Promise<FixLaunchOptions> =>
+  parseResult(await call<[number], string>("get_fix_launch_options", appid));
+
+export const getClearFixLaunchOptions = async (appid: number) =>
+  parseResult(await call<[number], string>("get_clear_fix_launch_options", appid));
+
+export const getProtondbStatus = async (appid: number) =>
+  parseResult(await call<[number], string>("get_protondb_status", appid));
+
+export const luaToolsSignIn = async (code: string) =>
+  parseResult(await call<[string], string>("lua_tools_sign_in", code));
+
+export const getLuaToolsStatus = async () =>
+  parseResult(await call<[], string>("get_lua_tools_status"));
+
+export const clearLuaToolsAuth = async () =>
+  parseResult(await call<[], string>("clear_lua_tools_auth"));
+
+export const clearRyuCookie = async () =>
+  parseResult(await call<[], string>("clear_ryu_cookie"));
+
 export const getApplyFixStatus = async (appid: number) =>
   parseResult(await call<[number], string>("get_apply_fix_status", appid));
 

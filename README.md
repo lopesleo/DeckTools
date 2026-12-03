@@ -9,7 +9,8 @@ Decky Loader plugin for Steam Deck that helps manage game libraries and configur
 - **Depot management** via DepotDownloaderMod
 - **Steam emulator profiles** (Goldberg integration)
 - **Achievement generation** via SLScheevo (per-game and batch sync)
-- **Community fixes** — apply game-specific patches
+- **Community fixes** — fixes from lua.tools and Ryuu, with the launch options Proton needs set for you
+- **ProtonDB tier** — shown on each game's page
 - **Workshop content** downloads
 - **Auto-detect AppID** from Steam Store or library pages
 - **Game search** by name
@@ -66,7 +67,7 @@ Copy `plugin.json`, `main.py`, `package.json`, `dist/`, and `backend/` to the De
 | **DLCs**             | Manage DLC entries for a game                   |
 | **Goldberg**         | Toggle Goldberg Steam emulator profile          |
 | **Achievements**     | Generate achievement files via SLScheevo        |
-| **Fixes**            | Apply community game patches                    |
+| **Fixes**            | Apply community game patches (lua.tools sign-in by 6-character code, Ryuu cookie) |
 | **Linux Native Fix** | Set executable permissions on game files        |
 | **Repair ACF**       | Regenerate appmanifest                          |
 

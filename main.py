@@ -461,6 +461,44 @@ class Plugin:
         from fixes import apply_game_fix
         return _j(await apply_game_fix(appid, download_url, install_path, fix_type, game_name))
 
+    async def apply_catalog_fix(self, appid: int, source: str, fix_id: str, fix_type: str = "", game_name: str = "") -> str:
+        from fixes import apply_catalog_fix
+        return _j(await apply_catalog_fix(appid, source, fix_id, fix_type, game_name))
+
+    async def get_proton_status(self, appid: int) -> str:
+        from fixes import get_proton_status
+        return _j(await get_proton_status(appid))
+
+    async def get_fix_launch_options(self, appid: int) -> str:
+        from fixes import get_fix_launch_options
+        return _j(await get_fix_launch_options(appid))
+
+    async def get_clear_fix_launch_options(self, appid: int) -> str:
+        from fixes import get_clear_fix_launch_options
+        return _j(await get_clear_fix_launch_options(appid))
+
+    async def get_protondb_status(self, appid: int) -> str:
+        from fixes import get_protondb_status
+        return _j(await get_protondb_status(appid))
+
+    async def lua_tools_sign_in(self, code: str) -> str:
+        from lua_tools_auth import sign_in_with_code
+        return _j(await sign_in_with_code(code))
+
+    async def get_lua_tools_status(self) -> str:
+        from lua_tools_auth import get_status
+        return _j(await get_status())
+
+    async def clear_lua_tools_auth(self) -> str:
+        from lua_tools_auth import clear
+        return _j(await clear())
+
+    async def clear_ryu_cookie(self) -> str:
+        from api_manifest import clear_ryu_cookie
+        from downloads import clear_availability_cache
+        clear_availability_cache()
+        return _j(clear_ryu_cookie())
+
     async def get_apply_fix_status(self, appid: int) -> str:
         from fixes import get_apply_fix_status
         return _j(get_apply_fix_status(appid))

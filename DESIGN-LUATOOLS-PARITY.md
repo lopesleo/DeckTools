@@ -8,6 +8,39 @@ Fora de escopo por não se aplicar ao Decky: instalador one-shot, migração Mil
 flatpak companion, NixOS/distros imutáveis, CloudRedirect, restart do Steam, backup de `.desktop`,
 navegação por gamepad no webkit, temas, bundle de diagnóstico, os 34 locales.
 
+## Estado da implementação (03/12/2026)
+
+Nada abaixo foi testado em Deck/Bazzite: só testes de unidade (`tests/`), build e typecheck.
+
+| Bloco | Estado | Onde |
+| ----- | ------ | ---- |
+| A — smart merge | feito | `smart_merge.py`, `downloads.py` |
+| B — disponibilidade | feito | `downloads.check_apis_for_app`, `SourceAvailability.tsx` |
+| G — fontes em Settings | feito | `sources.py`, `api_manifest.py`, `SourceManager.tsx` |
+| H — downloader | feito | `download_progress.py`, `downloads.py` |
+| D — fixes | feito, **com desvios** (abaixo) | `fixes.py`, `fix_catalog.py`, `lua_tools_auth.py`, `fix_log.py` |
+| E+F — Proton + ProtonDB | feito | `proton.py`, `fixes.py`, `fixLaunch.ts`, `ProtonDbBadge.tsx` |
+| C — download pela Steam | **não iniciado**: depende das perguntas da fase C0, que só um Deck real responde | — |
+
+Desvios do bloco D, verificados contra os serviços em 03/12/2026:
+
+- **`index.luatools.work` e `files.luatools.work` morreram**: respondem 301 para a home do site em
+  qualquer caminho. Com `follow_redirects`, o `HEAD` antigo terminava em 200 e marcava **todo**
+  jogo como tendo fix (e aplicar baixava HTML). A sonda agora trata redirect como 404; o índice e
+  a sonda ficam só como último recurso, caso o host volte.
+- **O upstream migrou para o lua.tools** (`/api/denuvo/fixes`, público; download por link
+  pré-assinado com sessão Supabase). Em vez do OAuth com Discord e callback em `localhost` — que
+  não funciona no Game Mode — usamos o **código de login de 6 caracteres** do próprio lua.tools.
+- **Catálogo Ryuu**: sem cópia embarcada (`ryuu_index.json`). O catálogo tem ~150 KB, desatualiza e
+  é dado de terceiro; usamos cache em `data/` com TTL de 6 h e cópia velha como fallback.
+- **onlinefix/perondepot ficou fora**: `api.perondepot.xyz` não respondeu nem em HTTP nem em HTTPS.
+  O lua.tools e o Ryuu já cobrem fixes online.
+- **Manifestos de DLL/launcher** viraram linhas `Launcher:` no log de fix que já existia
+  (`luatools-fix-log-<appid>.log`), em vez de arquivos `.decktools_fix_*` à parte: remover o fix
+  remove o registro junto.
+- `.rar`/`.7z` dentro de um fix é extraído com `7zz`/`7z`/`7za`/`bsdtar` do sistema, se houver;
+  não embarcamos binário.
+
 ---
 
 ## 0. Como o luatools-moon baixa jogos sem ACCELA

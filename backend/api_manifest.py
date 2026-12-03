@@ -152,12 +152,41 @@ def save_ryu_cookie(cookie_content: str) -> dict:
     try:
         from paths import data_path
         path = data_path("ryuu_cookie.txt")
-        clean_cookie = cookie_content.strip()
-        if clean_cookie and not clean_cookie.startswith("session="):
-            clean_cookie = f"session={clean_cookie}"
+        from sources import normalize_ryuu_cookie
+        clean_cookie = normalize_ryuu_cookie(cookie_content)
+        if not clean_cookie:
+            return {"success": False, "error": "invalid_cookie"}
         with open(path, "w", encoding="utf-8") as f:
             f.write(clean_cookie)
         return {"success": True, "message": "Cookie saved successfully"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def ryuu_headers() -> dict:
+    """Browser-like headers carrying the saved Ryuu session ({} when none is saved)."""
+    cookie = load_ryu_cookie()
+    if not cookie:
+        return {}
+    return {
+        "Cookie": cookie,
+        "Referer": "https://generator.ryuu.lol/",
+        "Authority": "generator.ryuu.lol",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Upgrade-Insecure-Requests": "1",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "same-origin",
+    }
+
+
+def clear_ryu_cookie() -> dict:
+    try:
+        from paths import data_path
+        path = data_path("ryuu_cookie.txt")
+        if os.path.exists(path):
+            os.remove(path)
+        return {"success": True}
     except Exception as e:
         return {"success": False, "error": str(e)}
 
