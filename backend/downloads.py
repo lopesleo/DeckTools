@@ -14,6 +14,7 @@ import time
 from typing import Any, Dict
 
 from api_manifest import load_api_manifest, load_ryu_cookie
+from download_progress import error_code
 from config import (
     APPID_LOG_FILE,
     LOADED_APPS_FILE,
@@ -55,10 +56,61 @@ GAMES_DB_DATA: Dict[str, Any] = {}
 GAMES_DB_LOADED = False
 
 
+_TERMINAL_STATUSES = {"done", "failed", "cancelled"}
+_DOWNLOAD_LOG_KEEP = 20
+_DOWNLOAD_LOG_BUFFER: Dict[int, list] = {}
+
+
+def _dl_log(appid: int, message: str) -> None:
+    """Add a line to this download's log (written to disk when it ends)."""
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    _DOWNLOAD_LOG_BUFFER.setdefault(appid, []).append(f"{stamp} {message}")
+
+
+def _write_download_log(appid: int, lines: list) -> None:
+    """Persist one download's log and keep only the newest ones."""
+    from download_progress import logs_to_prune
+    try:
+        log_dir = data_path("logs")
+        os.makedirs(log_dir, exist_ok=True)
+        with open(os.path.join(log_dir, f"download_{appid}.log"), "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+        names = sorted(os.listdir(log_dir),
+                       key=lambda n: os.path.getmtime(os.path.join(log_dir, n)))
+        for name in logs_to_prune(names, _DOWNLOAD_LOG_KEEP):
+            os.remove(os.path.join(log_dir, name))
+    except Exception as exc:
+        logger.warning(f"DeckTools: could not write download log for {appid}: {exc}")
+
+
+def _flush_download_log(appid: int) -> None:
+    lines = _DOWNLOAD_LOG_BUFFER.pop(appid, None)
+    if not lines:
+        return
+    try:
+        asyncio.get_running_loop().run_in_executor(None, _write_download_log, appid, lines)
+    except RuntimeError:
+        _write_download_log(appid, lines)
+
+
 def _set_download_state(appid: int, update: dict) -> None:
     state = DOWNLOAD_STATE.get(appid) or {}
+    previous_status = state.get("status")
     state.update(update)
     DOWNLOAD_STATE[appid] = state
+
+    status = update.get("status")
+    if status and status != previous_status:
+        if status == "queued":
+            _DOWNLOAD_LOG_BUFFER.pop(appid, None)
+        detail = f" — {update['error']}" if update.get("error") else ""
+        _dl_log(appid, f"status: {status}{detail}")
+        if status in _TERMINAL_STATUSES:
+            _flush_download_log(appid)
+    elif "sources" in update:
+        for source in update["sources"]:
+            _dl_log(appid, f"source {source.get('name')}: {source.get('status')} "
+                           f"{source.get('bytes', 0)} bytes {source.get('error', '')}".rstrip())
 
 
 def _get_download_state(appid: int) -> dict:
@@ -1286,9 +1338,38 @@ async def _fetch_depot_os_map(appid: int) -> dict:
         return {}
 
 
+_DDM_STALL_SECONDS = 600
+
+
+async def _fetch_depot_sizes(appid: int) -> Dict[int, int]:
+    """{depot: bytes} of the public manifests, from the SteamCMD API (or {})."""
+    try:
+        client = await ensure_http_client("DepotSizes")
+        resp = await client.get(f"https://api.steamcmd.net/v1/info/{appid}", timeout=10)
+        if resp.status_code != 200:
+            return {}
+        data = resp.json()
+        depots = data.get("data", {}).get(str(appid), {}).get("depots", {})
+        sizes: Dict[int, int] = {}
+        for depot_id, info in depots.items():
+            if not str(depot_id).isdigit() or not isinstance(info, dict):
+                continue
+            public = (info.get("manifests") or {}).get("public")
+            if isinstance(public, dict):
+                try:
+                    sizes[int(depot_id)] = int(public.get("size") or 0)
+                except (TypeError, ValueError):
+                    pass
+        return sizes
+    except Exception as exc:
+        logger.info(f"DeckTools: depot sizes unavailable for {appid}: {exc}")
+        return {}
+
+
 async def _run_depot_download(appid: int, depots: list[dict], install_dir: str) -> None:
     """Run DepotDownloaderMod to download actual game files."""
     import tempfile
+    from download_progress import MonotonicPercent, depot_weights, error_code, overall_percent
 
     cmd_prefix, ddm_desc = _find_ddm_executable()
     if not cmd_prefix:
@@ -1305,16 +1386,10 @@ async def _run_depot_download(appid: int, depots: list[dict], install_dir: str) 
                 f"DeckTools: ACCELA AppImage found at {appimage} but DepotDownloaderMod "
                 "could not be extracted. Try reinstalling dependencies in Settings."
             )
-            error_msg = (
-                "DepotDownloaderMod not found inside ACCELA AppImage. "
-                "Go to Settings > Install Dependencies to fix."
-            )
+            error_msg = error_code("ddm_missing_appimage")
         else:
             logger.error("DeckTools: DepotDownloaderMod not found (no executable or dotnet+dll)")
-            error_msg = (
-                "DepotDownloaderMod not found. "
-                "Go to Settings > Install Dependencies or set the workshop tool path."
-            )
+            error_msg = error_code("ddm_missing")
         _set_download_state(appid, {"status": "failed", "error": error_msg})
         return
 
@@ -1339,8 +1414,16 @@ async def _run_depot_download(appid: int, depots: list[dict], install_dir: str) 
         logger.info(f"DeckTools: Wrote depot keys to {keys_path}")
     except Exception as e:
         logger.error(f"DeckTools: Failed to write depot keys: {e}")
-        _set_download_state(appid, {"status": "failed", "error": f"Failed to write depot keys: {e}"})
+        _set_download_state(appid, {"status": "failed", "error": error_code("depot_keys", e)})
         return
+
+    # Overall bar: weighted by depot size, never moving backwards on a retry.
+    depot_sizes = await _fetch_depot_sizes(appid)
+    weights = depot_weights(depots, depot_sizes)
+    overall = MonotonicPercent()
+    total_size = sum(depot_sizes.get(int(d["depot"]), 0) for d in depots)
+    _set_download_state(appid, {"depotPercent": 0, "depotTotalBytes": total_size})
+    _dl_log(appid, f"depots: {[d['depot'] for d in depots]} total {total_size} bytes")
 
     # Find manifest files in depotcache
     steam_path = detect_steam_install_path() or user_path(".local/share/Steam")
@@ -1428,8 +1511,9 @@ async def _run_depot_download(appid: int, depots: list[dict], install_dir: str) 
                 "status": "depot_download",
                 "depotProgress": f"Depot {idx+1}/{total_depots}{attempt_label}",
                 "currentDepot": depot_id,
-                "depotPercent": 0,
+                "depotPercent": overall.update(overall_percent(weights, idx, 0)),
             })
+            _dl_log(appid, f"depot {depot_id} manifest {manifest_id}{attempt_label}")
 
             logger.info(f"DeckTools: DepotDownloader cmd{attempt_label}: {' '.join(cmd)}")
 
@@ -1448,9 +1532,23 @@ async def _run_depot_download(appid: int, depots: list[dict], install_dir: str) 
                 padding_error_count = 0
                 _PADDING_ERROR_THRESHOLD = 5
                 killed_for_padding = False
+                stalled = False
 
                 while True:
-                    line = await process.stdout.readline()
+                    try:
+                        line = await asyncio.wait_for(process.stdout.readline(),
+                                                      timeout=_DDM_STALL_SECONDS)
+                    except asyncio.TimeoutError:
+                        # Silent for too long: hung, not slow (a slow link still
+                        # prints progress). Kill it and let the retry loop decide.
+                        logger.warning(
+                            f"DeckTools: Depot {depot_id} produced no output for "
+                            f"{_DDM_STALL_SECONDS}s, killing DDM"
+                        )
+                        _dl_log(appid, f"depot {depot_id} stalled, killed")
+                        stalled = True
+                        process.kill()
+                        break
                     if not line:
                         break
 
@@ -1479,7 +1577,7 @@ async def _run_depot_download(appid: int, depots: list[dict], install_dir: str) 
                         if m:
                             pct = float(m.group(1))
                             _set_download_state(appid, {
-                                "depotPercent": pct,
+                                "depotPercent": overall.update(overall_percent(weights, idx, pct)),
                                 "depotProgress": f"Depot {idx+1}/{total_depots}: {pct:.0f}%{attempt_label}",
                             })
                         elif "%" not in clean_line:
@@ -1529,11 +1627,13 @@ async def _run_depot_download(appid: int, depots: list[dict], install_dir: str) 
                         break  # skip this depot, continue with others
                     error_msg = f"Access denied for depot {depot_id} (auth required)"
                     logger.warning(f"DeckTools: {error_msg} — not retrying")
-                    _set_download_state(appid, {"status": "failed", "error": f"Depot {depot_id} failed: {error_msg}"})
+                    _dl_log(appid, f"depot {depot_id}: {error_msg}")
+                    _set_download_state(appid, {"status": "failed", "error": error_code("depot_denied", depot_id)})
                     return
 
                 if rc != 0:
-                    error_msg = last_line if last_line else f"exit code {rc}"
+                    error_msg = "stalled" if stalled else (last_line if last_line else f"exit code {rc}")
+                    _dl_log(appid, f"depot {depot_id} attempt {attempt+1} failed: {error_msg}")
                     logger.warning(f"DeckTools: Depot {depot_id} failed (attempt {attempt+1}): {error_msg}")
                     if attempt < _DEPOT_MAX_RETRIES - 1:
                         continue  # retry
@@ -1543,7 +1643,7 @@ async def _run_depot_download(appid: int, depots: list[dict], install_dir: str) 
                         break
                     _set_download_state(appid, {
                         "status": "failed",
-                        "error": f"Depot {depot_id} failed after {_DEPOT_MAX_RETRIES} attempts: {error_msg}",
+                        "error": error_code("depot_stalled" if stalled else "depot_failed", depot_id),
                     })
                     return
 
@@ -1559,7 +1659,7 @@ async def _run_depot_download(appid: int, depots: list[dict], install_dir: str) 
                     continue
                 _set_download_state(appid, {
                     "status": "failed",
-                    "error": f"Depot {depot_id} error after {_DEPOT_MAX_RETRIES} attempts: {e}",
+                    "error": error_code("depot_failed", depot_id),
                 })
                 return
 
@@ -2069,7 +2169,13 @@ async def _fetch_source(appid: int, api: dict, index: int):
             logger.info(f"DeckTools: source '{name}' does not have {appid} ({code})")
             return None, status
         if code != success_code:
+            from sources import classify_limit
             status["error"] = f"HTTP {code}"
+            limit = classify_limit(code, resp.text[:2000])
+            if limit:
+                status["status"] = limit
+                logger.warning(f"DeckTools: source '{name}' is limited ({limit}, HTTP {code})")
+                return None, status
             if "ryuu.lol" in url and code in (401, 403):
                 status["status"] = "unauthorized"
                 logger.warning(f"DeckTools: Ryuu access denied ({code}). Check if cookie expired.")
@@ -2102,6 +2208,24 @@ async def _fetch_source(appid: int, api: dict, index: int):
         status["error"] = str(exc)
         logger.warning(f"DeckTools: source '{name}' failed: {exc}")
         return None, status
+
+
+def _sources_error(statuses: list) -> str:
+    """The most useful reason when no source returned anything usable.
+
+    Something the user can act on (a quota, a credential) beats "not found".
+    """
+    def names(*wanted):
+        return ", ".join(s["name"] for s in statuses if s.get("status") in wanted)
+
+    for code, wanted in (("daily_limit", ("daily_limit", "quota_exhausted")),
+                         ("rate_limited", ("rate_limited",)),
+                         ("source_auth", ("unauthorized",)),
+                         ("source_locked", ("locked",))):
+        found = names(*wanted)
+        if found:
+            return error_code(code, found)
+    return error_code("not_available")
 
 
 def _source_lock(api: dict) -> str:
@@ -2401,7 +2525,7 @@ async def _finalize_install(appid: int, target_library_path: str, source_label: 
         raise
     except Exception as depot_exc:
         logger.warning(f"DeckTools: Depot download error: {depot_exc}")
-        _set_download_state(appid, {"status": "failed", "error": f"Game download failed: {depot_exc}"})
+        _set_download_state(appid, {"status": "failed", "error": error_code("game_download", depot_exc)})
         return
 
     # Save depot snapshot for update checking.
@@ -2476,10 +2600,7 @@ async def _download_zip_for_app(appid: int, target_library_path: str = "") -> No
     if not bundles:
         # Nothing came back at all — the legacy walk cannot do better, and its
         # error message would be less informative than the per-source list.
-        unauthorized = [s["name"] for s in statuses if s.get("status") == "unauthorized"]
-        error = ("Source authentication failed: " + ", ".join(unauthorized)
-                 if unauthorized else "Not available on any API")
-        _set_download_state(appid, {"status": "failed", "error": error})
+        _set_download_state(appid, {"status": "failed", "error": _sources_error(statuses)})
         return
 
     from smart_merge import evaluate, select_preferred_items
@@ -2715,7 +2836,7 @@ async def _download_zip_legacy(
 
     # When we got here after an unusable merge, report why the merge failed:
     # "no base key" is actionable, "not available" is not.
-    error = f"merge_failed:{merge_reason}" if merge_reason else "Not available on any API"
+    error = f"merge_failed:{merge_reason}" if merge_reason else error_code("not_available")
     _set_download_state(appid, {"status": "failed", "error": error})
 
 

@@ -38,6 +38,11 @@ class NativeResponse:
         self.url = url
 
     @property
+    def content(self) -> bytes:
+        """Raw body, as httpx.Response.content (several callers rely on it)."""
+        return self._data
+
+    @property
     def text(self) -> str:
         return self._data.decode("utf-8", errors="replace")
 

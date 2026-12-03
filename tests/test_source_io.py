@@ -202,5 +202,47 @@ class AvailabilityTests(CatalogTestCase):
         self.assertEqual(by_name["Forced Ryu (Cookie)"]["status"], "available")
 
 
+class FetchSourceTests(CatalogTestCase):
+    """_fetch_source against the real NativeResponse class."""
+
+    def fetch(self, status, body):
+        import http_client
+
+        class Client:
+            async def get(self, url, **_):
+                return http_client.NativeResponse(status, {}, body, url)
+
+        async def fake_ensure(*_):
+            return Client()
+
+        api = {"name": "Ryuu", "url": "http://167.235.229.108/<appid>",
+               "success_code": 200, "unavailable_code": 404}
+        with mock.patch.object(downloads, "ensure_http_client", fake_ensure):
+            return asyncio.run(downloads._fetch_source(10, api, 0))
+
+    def test_zip_becomes_a_bundle(self):
+        import io
+        import zipfile
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("10.lua", 'addappid(10)\naddappid(11,1,"' + "a" * 64 + '")\n')
+        bundle, status = self.fetch(200, buffer.getvalue())
+        self.assertEqual(status["status"], "ok", status)
+        self.assertEqual(bundle.ensure_parsed().keys.get(11), "a" * 64)
+
+    def test_daily_limit_is_recognised(self):
+        bundle, status = self.fetch(403, b'{"detail": "Daily download limit exceeded"}')
+        self.assertIsNone(bundle)
+        self.assertEqual(status["status"], "daily_limit")
+
+    def test_sources_error_prefers_actionable_reason(self):
+        statuses = [{"name": "A", "status": "missing"},
+                    {"name": "Hubcap", "status": "daily_limit"},
+                    {"name": "Ryu", "status": "unauthorized"}]
+        self.assertEqual(downloads._sources_error(statuses), "dl_error:daily_limit:Hubcap")
+        self.assertEqual(downloads._sources_error([{"name": "A", "status": "missing"}]),
+                         "dl_error:not_available:")
+
+
 if __name__ == "__main__":
     unittest.main()

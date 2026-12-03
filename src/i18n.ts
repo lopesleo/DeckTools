@@ -196,6 +196,19 @@ const strings: Record<Lang, Record<string, string>> = {
     srcErr_builtin_not_removable: "Built-in sources can be disabled, not removed",
     srcErr_order_invalid: "Could not reorder the sources",
     save: "Save",
+    dlErr_not_available: "No enabled source has this game",
+    dlErr_daily_limit: "Daily download limit reached on: {0}. Try tomorrow or use another source.",
+    dlErr_rate_limited: "Too many requests to: {0}. Wait a moment and try again.",
+    dlErr_source_auth: "Sign-in failed on: {0}. Check the key or cookie in Settings.",
+    dlErr_source_locked: "Only sources missing a key or cookie remain: {0}. Configure them in Settings.",
+    dlErr_ddm_missing: "DepotDownloader is not installed. Install the dependencies in Settings.",
+    dlErr_ddm_missing_appimage: "DepotDownloader could not be extracted from ACCELA. Reinstall the dependencies in Settings.",
+    dlErr_depot_keys: "Could not prepare the decryption keys: {0}",
+    dlErr_depot_denied: "Steam refused depot {0}: the source's manifest is not usable. Try another source.",
+    dlErr_depot_failed: "Depot {0} failed after several attempts. See the download log.",
+    dlErr_depot_stalled: "Depot {0} stopped responding. Check your connection and try again.",
+    dlErr_game_download: "The game download failed: {0}",
+    sourceDailyLimit: "daily limit reached",
     smartSources: "Combine all sources",
     smartSourcesDesc:
       "Query every enabled source and merge the results. Turn off to stop at the first source that answers.",
@@ -510,6 +523,19 @@ const strings: Record<Lang, Record<string, string>> = {
     srcErr_builtin_not_removable: "Fontes padrão podem ser desativadas, não removidas",
     srcErr_order_invalid: "Não foi possível reordenar as fontes",
     save: "Salvar",
+    dlErr_not_available: "Nenhuma fonte ativada tem este jogo",
+    dlErr_daily_limit: "Limite diário de downloads atingido em: {0}. Tente amanhã ou use outra fonte.",
+    dlErr_rate_limited: "Muitas requisições para: {0}. Espere um pouco e tente de novo.",
+    dlErr_source_auth: "Falha de login em: {0}. Confira a chave ou o cookie nas Configurações.",
+    dlErr_source_locked: "Só sobraram fontes sem chave ou cookie: {0}. Configure nas Configurações.",
+    dlErr_ddm_missing: "O DepotDownloader não está instalado. Instale as dependências nas Configurações.",
+    dlErr_ddm_missing_appimage: "Não foi possível extrair o DepotDownloader do ACCELA. Reinstale as dependências nas Configurações.",
+    dlErr_depot_keys: "Não foi possível preparar as chaves de descriptografia: {0}",
+    dlErr_depot_denied: "A Steam recusou o depot {0}: o manifest da fonte não serve. Tente outra fonte.",
+    dlErr_depot_failed: "O depot {0} falhou depois de várias tentativas. Veja o log do download.",
+    dlErr_depot_stalled: "O depot {0} parou de responder. Confira a conexão e tente de novo.",
+    dlErr_game_download: "O download do jogo falhou: {0}",
+    sourceDailyLimit: "limite diário atingido",
     smartSources: "Combinar todas as fontes",
     smartSourcesDesc:
       "Consulta todas as fontes habilitadas e mescla os resultados. Desligue para parar na primeira fonte que responder.",
@@ -701,6 +727,17 @@ export function formatDownloadError(
   if (error.startsWith("merge_failed:")) {
     const key = MERGE_FAILURE_KEYS[error.slice("merge_failed:".length)];
     if (key) return t(key);
+  }
+  // "dl_error:<code>:<detail>" (backend/download_progress.py:error_code)
+  if (error.startsWith("dl_error:")) {
+    const rest = error.slice("dl_error:".length);
+    const sep = rest.indexOf(":");
+    const code = sep === -1 ? rest : rest.slice(0, sep);
+    const detail = sep === -1 ? "" : rest.slice(sep + 1);
+    const key = `dlErr_${code}`;
+    const text = t(key, detail);
+    if (text !== key) return text;
+    return detail ? `${code}: ${detail}` : code;
   }
   return error;
 }

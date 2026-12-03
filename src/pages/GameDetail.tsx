@@ -727,6 +727,9 @@ export function GameDetail({ appid }: GameDetailProps) {
                       {s.status === "unauthorized" && ` (${t("sourceUnauthorized")})`}
                       {s.status === "locked" && ` (${s.error === "missing_cookie"
                         ? t("sourceLockedCookie") : t("sourceLockedKey")})`}
+                      {(s.status === "daily_limit" || s.status === "quota_exhausted")
+                        && ` (${t("sourceDailyLimit")})`}
+                      {s.status === "rate_limited" && ` (${t("sourceRateLimited")})`}
                       {s.status === "error" && s.error && ` (${s.error})`}
                     </div>
                   ))}

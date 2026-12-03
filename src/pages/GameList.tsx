@@ -176,15 +176,9 @@ export function GameList() {
             setActiveDownloadPhase(phase);
 
             if (phase === "depot_download") {
-              // depotPercent is per-depot (0-100). Compute overall % from "Depot X/Y" in depotProgress.
-              const depotPct = st.depotPercent || 0;
-              const m = (st.depotProgress || "").match(/Depot\s+(\d+)\/(\d+)/);
-              let overallPct = depotPct;
-              if (m) {
-                const cur = parseInt(m[1]);
-                const tot = parseInt(m[2]);
-                if (tot > 0) overallPct = ((cur - 1) + depotPct / 100) / tot * 100;
-              }
+              // depotPercent is already the overall percent across all depots,
+              // weighted by size and never moving backwards (backend).
+              const overallPct = st.depotPercent || 0;
               setDownloadPct(Math.min(100, Math.max(0, Math.round(overallPct))));
               // No reliable byte data during depot phase — clear to avoid showing stale values
               setDownloadBytes({ read: 0, total: 0 });
