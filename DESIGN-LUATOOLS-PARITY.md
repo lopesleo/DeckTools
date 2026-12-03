@@ -12,6 +12,13 @@ navegação por gamepad no webkit, temas, bundle de diagnóstico, os 34 locales.
 
 Nada abaixo foi testado em Deck/Bazzite: só testes de unidade (`tests/`), build e typecheck.
 
+Validado fora do Deck (03/12/2026, Ubuntu no WSL, HOME descartável): o `setup.sh install` do
+slsteam-moon v3.0 roda até o fim **sem interação** com `SLSM_SUDO_DENIED=1`, stdin fechado e sem
+barramento do usuário (exit 0); cria `~/.local/share/SLSsteam/path/steam` com a marca
+`slsteam-moon wrapper`, e o `runtime.classify_flavor` real o reconhece como `slsteam-moon`. Não
+existe `library-inject.so` depois da instalação. Sem Steam no ambiente, o drop-in do Game Mode e a
+tag do `.desktop` não foram exercitados — isso continua dependendo de Deck/Bazzite.
+
 Corrigidos no caminho (afetam também quem fica no runtime atual):
 
 - `verify_slssteam_injected()` gravava `LD_AUDIT` no `/usr/bin/steam` mesmo com slsteam-moon
