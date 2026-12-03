@@ -164,6 +164,8 @@ class Plugin:
 
     async def save_ryu_cookie(self, cookie_content: str) -> str:
         from api_manifest import save_ryu_cookie
+        from downloads import clear_availability_cache
+        clear_availability_cache()
         return _j(save_ryu_cookie(cookie_content))
 
     async def load_ryu_cookie(self) -> str:
@@ -173,6 +175,8 @@ class Plugin:
 
     async def update_morrenus_key(self, key_content: str) -> str:
         from api_manifest import update_morrenus_key
+        from downloads import clear_availability_cache
+        clear_availability_cache()
         return _j(update_morrenus_key(key_content))
 
     async def load_morrenus_key(self) -> str:
@@ -186,6 +190,47 @@ class Plugin:
     async def check_game_update(self, appid: int) -> str:
         from api_manifest import check_game_update
         return _j(await check_game_update(appid))
+
+    async def check_apis_for_app(self, appid: int, force: bool = False) -> str:
+        from downloads import check_apis_for_app
+        return _j(await check_apis_for_app(appid, force))
+
+    async def get_hubcap_stats(self) -> str:
+        from api_manifest import get_hubcap_stats
+        return _j(await get_hubcap_stats())
+
+    async def get_all_apis(self) -> str:
+        from api_manifest import get_all_apis
+        return _j(get_all_apis())
+
+    async def add_custom_api(self, name: str, url: str, success_code=None,
+                             unavailable_code=None) -> str:
+        from api_manifest import add_custom_api
+        from downloads import clear_availability_cache
+        clear_availability_cache()
+        return _j(add_custom_api(name, url, success_code, unavailable_code))
+
+    async def toggle_api(self, index: int, enabled: bool) -> str:
+        from api_manifest import toggle_api
+        from downloads import clear_availability_cache
+        clear_availability_cache()
+        return _j(toggle_api(index, enabled))
+
+    async def rename_api(self, index: int, name: str) -> str:
+        from api_manifest import rename_api
+        return _j(rename_api(index, name))
+
+    async def remove_api(self, index: int) -> str:
+        from api_manifest import remove_api
+        from downloads import clear_availability_cache
+        clear_availability_cache()
+        return _j(remove_api(index))
+
+    async def reorder_apis(self, order: list) -> str:
+        from api_manifest import reorder_apis
+        from downloads import clear_availability_cache
+        clear_availability_cache()
+        return _j(reorder_apis(order))
 
     # ==========================================================================
     # Downloads

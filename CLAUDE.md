@@ -17,7 +17,7 @@ pnpm run build                                  # bundle -> dist/
 pnpm run watch                                  # modo watch
 npx tsc --noEmit                                # typecheck do frontend
 python -m py_compile main.py backend/*.py       # sanidade do backend
-python -m unittest discover -s tests            # testes dos módulos puros (smart_merge)
+python -m unittest discover -s tests            # testes (lógica pura + I/O com HTTP falso)
 bash deploy.sh                                  # copia p/ o Deck via SSH + reinicia o Decky
 ```
 
@@ -31,6 +31,7 @@ backend/             Toda a lógica (stdlib pura)
   paths.py           Detecção de Steam/SLSsteam/ACCELA + injeção do SLSsteam no steam.sh
   downloads.py       Manifests, depots, DepotDownloaderMod, reparo de ACF  (maior arquivo)
   smart_merge.py     Merge multi-fonte de .lua/.manifest (puro, sem I/O; testado em tests/)
+  sources.py         Regras das fontes do api.json: built-ins, cadeado de credencial, sonda, edição (puro)
   slssteam_ops.py    config.yaml do SLSsteam: tokens, DLCs, FakeAppId, Headcrab
   api_manifest.py    api.json, credenciais Hubcap/Ryuu, busca de jogos
   http_client.py     Cliente HTTP async sobre urllib (substitui httpx)

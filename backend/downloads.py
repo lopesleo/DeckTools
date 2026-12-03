@@ -2104,10 +2104,25 @@ async def _fetch_source(appid: int, api: dict, index: int):
         return None, status
 
 
+def _source_lock(api: dict) -> str:
+    """Credential a source is missing ("" when it can be used as is)."""
+    from sources import credential_lock
+    return credential_lock(api, bool(load_ryu_cookie().strip()))
+
+
+async def _fetch_or_skip(appid: int, api: dict, index: int):
+    """_fetch_source, except a source missing its credential is not contacted."""
+    lock = _source_lock(api)
+    if lock:
+        return None, {"name": api.get("name", "Unknown"), "status": "locked",
+                      "bytes": 0, "error": lock}
+    return await _fetch_source(appid, api, index)
+
+
 async def _collect_sources(appid: int, apis: list) -> tuple[list, list]:
     """Fetch every enabled API in parallel. Returns (bundles, per-source status)."""
     results = await asyncio.gather(
-        *(_fetch_source(appid, api, index) for index, api in enumerate(apis)),
+        *(_fetch_or_skip(appid, api, index) for index, api in enumerate(apis)),
         return_exceptions=True,
     )
 
@@ -2127,6 +2142,83 @@ async def _collect_sources(appid: int, apis: list) -> tuple[list, list]:
     # Preserve api.json order: it is the merge priority, not arrival order.
     bundles.sort(key=lambda b: b.index)
     return bundles, statuses
+
+
+# ---------------------------------------------------------------------------
+# Availability check (before the user presses Download)
+# ---------------------------------------------------------------------------
+
+_AVAILABILITY_TTL = 300
+_AVAILABILITY_PROBE_TIMEOUT = 8
+_AVAILABILITY_CACHE: Dict[int, tuple] = {}
+
+
+async def _probe_source(appid: int, api: dict) -> dict:
+    """One source's availability, without downloading the archive.
+
+    A GET with ``Range: bytes=0-0`` is used instead of HEAD, which several of
+    these hosts reject. The body is never read, so a server that ignores the
+    range still costs only the response headers.
+    """
+    from sources import classify_probe
+    name = api.get("name", "Unknown")
+    entry = {"name": name, "status": "error", "code": None, "lockReason": ""}
+
+    lock = _source_lock(api)
+    if lock:
+        entry.update(status="locked", lockReason=lock)
+        return entry
+
+    try:
+        url, headers, _success, _unavailable = _build_source_request(api, appid)
+        headers = dict(headers, Range="bytes=0-0")
+        client = await ensure_http_client("Availability")
+        async with client.stream("GET", url, headers=headers,
+                                 timeout=_AVAILABILITY_PROBE_TIMEOUT) as resp:
+            code = resp.status_code
+    except Exception as exc:
+        logger.info(f"DeckTools: availability probe '{name}' failed: {exc}")
+        return entry
+
+    entry["code"] = code
+    entry["status"] = classify_probe(api, code)
+    return entry
+
+
+def clear_availability_cache() -> None:
+    """Forget cached probes: sources or credentials changed."""
+    _AVAILABILITY_CACHE.clear()
+
+
+async def check_apis_for_app(appid: int, force: bool = False) -> dict:
+    """Which enabled sources have a game, cached for five minutes per appid."""
+    try:
+        appid = int(appid)
+    except (TypeError, ValueError):
+        return {"success": False, "error": "Invalid appid"}
+
+    now = time.time()
+    cached = _AVAILABILITY_CACHE.get(appid)
+    if cached and not force and now - cached[0] < _AVAILABILITY_TTL:
+        return {"success": True, "apis": cached[1], "cached": True}
+
+    apis = load_api_manifest()
+    if not apis:
+        return {"success": True, "apis": []}
+
+    results = await asyncio.gather(
+        *(_probe_source(appid, api) for api in apis), return_exceptions=True,
+    )
+    entries = []
+    for api, result in zip(apis, results):
+        if isinstance(result, BaseException):
+            entries.append({"name": api.get("name", "Unknown"), "status": "error",
+                            "code": None, "lockReason": ""})
+        else:
+            entries.append(result)
+
+    _AVAILABILITY_CACHE[appid] = (now, entries)
+    return {"success": True, "apis": entries, "cached": False}
 
 
 async def _fetch_depot_info(appid: int) -> dict:

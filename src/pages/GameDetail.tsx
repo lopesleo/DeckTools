@@ -55,6 +55,7 @@ import {
 } from "../api";
 import { useT, formatDownloadError } from "../i18n";
 import { showLibraryPicker } from "../components/LibraryPickerModal";
+import { SourceAvailability } from "../components/SourceAvailability";
 
 interface GameDetailProps {
   appid: number;
@@ -719,9 +720,13 @@ export function GameDetail({ appid }: GameDetailProps) {
                 <div style={{ fontSize: "11px", color: "#8b929a" }}>
                   {downloadState.sources.map((s: any) => (
                     <div key={s.name}>
-                      {s.status === "ok" ? "✓" : s.status === "missing" ? "—" : "✕"}{" "}
+                      {s.status === "ok" ? "✓"
+                        : s.status === "missing" ? "—"
+                          : s.status === "locked" ? "🔒" : "✕"}{" "}
                       {s.name}
                       {s.status === "unauthorized" && ` (${t("sourceUnauthorized")})`}
+                      {s.status === "locked" && ` (${s.error === "missing_cookie"
+                        ? t("sourceLockedCookie") : t("sourceLockedKey")})`}
                       {s.status === "error" && s.error && ` (${s.error})`}
                     </div>
                   ))}
@@ -761,6 +766,7 @@ export function GameDetail({ appid }: GameDetailProps) {
           </>
         ) : (
           <>
+            <SourceAvailability appid={appid} />
             <ActionButton
               label={hasLua ? t("redownloadManifest") : t("downloadManifest")}
               onClick={handleDownload}

@@ -28,6 +28,8 @@ import {
   setSmartSources,
 } from "../api";
 import { useT, getLanguage, setLanguage } from "../i18n";
+import { SourceManager } from "../components/SourceManager";
+import { HubcapStatus } from "../components/HubcapStatus";
 
 export function Settings() {
   const t = useT();
@@ -42,6 +44,8 @@ export function Settings() {
   const [lang, setLang] = useState(getLanguage());
   const [libraries, setLibraries] = useState<any[]>([]);
   const [smartSources, setSmartSourcesState] = useState(true);
+  const [sourcesVersion, setSourcesVersion] = useState(0);
+  const refreshSources = () => setSourcesVersion((n) => n + 1);
 
   const toast = (title: string, body?: string, duration = 3000) =>
     toaster.toast({ title, body: body || "", duration });
@@ -91,6 +95,7 @@ export function Settings() {
   const handleSaveCookie = async () => {
     const result = await saveRyuCookie(ryuCookie);
     if (result.success || result.message) {
+      refreshSources();
       toast(t("toastCookieSaved"));
     } else {
       toast(t("toastError"), result.error || "", 4000);
@@ -100,6 +105,7 @@ export function Settings() {
   const handleSaveMorrenusKey = async () => {
     const result = await updateMorrenusKey(morrenusKey);
     if (result.success || result.message) {
+      refreshSources();
       toast(t("toastApiKeySaved"));
     } else {
       toast(t("toastError"), result.error || "", 4000);
@@ -110,6 +116,7 @@ export function Settings() {
     toast(t("updatingApis"), "", 2000);
     const result = await fetchFreeApisNow();
     if (result.success) {
+      refreshSources();
       toast(t("toastApisUpdated", result.count));
     } else {
       toast(t("toastError"), result.error || t("updateFailed"), 4000);
@@ -189,6 +196,7 @@ export function Settings() {
             {t("saveMorrenusKey")}
           </ButtonItem>
         </PanelSectionRow>
+        <HubcapStatus />
       </PanelSection>
 
       <PanelSection title={t("apis")}>
@@ -205,6 +213,10 @@ export function Settings() {
             {t("updateFreeApis")}
           </ButtonItem>
         </PanelSectionRow>
+      </PanelSection>
+
+      <PanelSection title={t("manageSources")}>
+        <SourceManager refreshKey={sourcesVersion} />
       </PanelSection>
 
       <PanelSection title={t("slssteam")}>
