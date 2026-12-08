@@ -40,6 +40,18 @@ class FlavorTests(unittest.TestCase):
                 self.assertFalse(runtime.set_engine_setting("bogus")["success"])
 
 
+class FlatpakSteamTests(unittest.TestCase):
+    def test_anatase_launcher_is_flatpak(self):
+        launcher = '#!/usr/bin/bash\nexec /usr/bin/flatpak run org.anatase.Steam "$@"\n'
+        self.assertTrue(runtime.classify_flatpak_steam(launcher, False))
+
+    def test_flatpak_data_dir_is_flatpak(self):
+        self.assertTrue(runtime.classify_flatpak_steam("", True))
+
+    def test_native_launcher_is_not_flatpak(self):
+        self.assertFalse(runtime.classify_flatpak_steam("#!/bin/bash\nexec ~/.local/share/Steam/steam.sh", False))
+
+
 class AcfProgressTests(unittest.TestCase):
     def test_downloading(self):
         acf = '"AppState"\n{\n\t"StateFlags"\t\t"1026"\n\t"BytesToDownload"\t\t"2000"\n\t"BytesDownloaded"\t\t"500"\n}'

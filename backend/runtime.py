@@ -57,6 +57,26 @@ def detect_slssteam_flavor() -> str:
     return classify_flavor(wrapper, desktop, has_lib)
 
 
+def classify_flatpak_steam(launcher_text: str, has_flatpak_data: bool) -> bool:
+    """True when Steam runs as a Flatpak (pure).
+
+    slsteam-moon injects through a host-side wrapper that a Flatpak Steam never
+    calls (Anatase's Game Mode runs ``flatpak run org.anatase.Steam`` directly),
+    so installing it there would look fine and inject nothing.
+    """
+    return "flatpak run" in (launcher_text or "") or has_flatpak_data
+
+
+def steam_is_flatpak() -> bool:
+    launcher = _read("/usr/bin/steam")
+    var_app = user_path(".var/app")
+    try:
+        has_data = any(name.endswith(".Steam") for name in os.listdir(var_app))
+    except OSError:
+        has_data = False
+    return classify_flatpak_steam(launcher, has_data)
+
+
 def resolve_engine(setting: str, flavor: str) -> str:
     """The engine a download really uses: "steam" only when chosen *and* possible."""
     return "steam" if setting == "steam" and flavor == "slsteam-moon" else "ddm"
@@ -91,6 +111,7 @@ def get_runtime_info() -> Dict:
         "success": True,
         "flavor": flavor,
         "supportsNativeDownload": flavor == "slsteam-moon",
+        "steamFlatpak": steam_is_flatpak(),
         "engineSetting": setting,
         "engine": resolve_engine(setting, flavor),
     }

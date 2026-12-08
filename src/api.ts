@@ -19,6 +19,7 @@ export interface RuntimeInfo {
   success: boolean;
   flavor: "slsteam-moon" | "enter-the-wired" | "none";
   supportsNativeDownload: boolean;
+  steamFlatpak: boolean;
   engineSetting: "ddm" | "steam";
   engine: "ddm" | "steam";
 }
@@ -64,8 +65,17 @@ export const checkSlssteamHashStatus = async () =>
 export const repairSlssteamHeadcrab = async () =>
   parseResult(await call<[], string>("repair_slssteam_headcrab"));
 
-export const restartSteam = async () =>
-  parseResult(await call<[], string>("restart_steam"));
+// Ask the Steam client to restart itself (same path as the power menu). It
+// works for native and Flatpak Steam and keeps the Gamescope session alive;
+// a plain `steam -shutdown` ends the session on distros like Anatase.
+export const restartSteam = async () => {
+  try {
+    SteamClient.User.StartRestart(false);
+    return { success: true };
+  } catch {
+    return parseResult(await call<[], string>("restart_steam"));
+  }
+};
 
 // API Manifest
 export const fetchFreeApisNow = async () =>
@@ -345,6 +355,83 @@ export const applyCatalogFix = async (
       "apply_catalog_fix", appid, source, fixId, fixType, gameName,
     ),
   );
+
+export interface FixTag {
+  id: string;
+  name: string;
+  slug: string;
+  color: string;
+}
+
+export interface FixListingGame {
+  appid: number;
+  name: string;
+  image: string;
+  fixCount: number;
+  tags: string[];
+}
+
+export interface FixListings {
+  success: boolean;
+  games: FixListingGame[];
+  tags: FixTag[];
+  origin: "cache" | "network" | "stale" | "unavailable";
+  error?: string;
+}
+
+export interface LuaToolsGameFix {
+  source: "luatools";
+  id: string;
+  title: string;
+  description: string;
+  category: CatalogFix["category"] | "denuvowo";
+  tags: FixTag[];
+  hasFix: boolean;
+  hasManifest: boolean;
+  applicable: boolean;
+  createdAt: string;
+}
+
+export interface OnlineFixResult {
+  success: boolean;
+  found?: boolean;
+  url?: string;
+  name?: string;
+  error?: string;
+}
+
+export interface InstalledGame {
+  appid: number;
+  name: string;
+}
+
+export const getFixListings = async (force = false): Promise<FixListings> =>
+  parseResult(await call<[boolean], string>("get_fix_listings", force));
+
+export const getLuaToolsGameFixes = async (
+  appid: number,
+): Promise<{ success: boolean; fixes?: LuaToolsGameFix[]; error?: string }> =>
+  parseResult(await call<[number], string>("get_luatools_game_fixes", appid));
+
+export const installFixManifest = async (appid: number, fixId: string, libraryPath = "") =>
+  parseResult(await call<[number, string, string], string>("install_fix_manifest", appid, fixId, libraryPath));
+
+export const resolveOnlineFix = async (appid: number, gameName: string): Promise<OnlineFixResult> =>
+  parseResult(await call<[number, string], string>("resolve_online_fix", appid, gameName));
+
+export const getInstalledGames = async (): Promise<{ success: boolean; games?: InstalledGame[] }> =>
+  parseResult(await call<[], string>("get_installed_games"));
+
+/** Steam re-checks the game's files and re-downloads what a fix changed. */
+export const verifyGameFiles = (appid: number): boolean => {
+  try {
+    // The global typing resolves `URL` to the DOM class; the method exists at runtime.
+    (SteamClient as any).URL.ExecuteSteamURL(`steam://validate/${appid}`);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 export const getProtonStatus = async (appid: number): Promise<ProtonStatus> =>
   parseResult(await call<[number], string>("get_proton_status", appid));

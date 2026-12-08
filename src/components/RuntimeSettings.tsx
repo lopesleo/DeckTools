@@ -81,10 +81,21 @@ export function RuntimeSettings({ toast }: { toast: (title: string, body: string
           <div style={{ fontSize: "12px", color: "#dcdedf" }}>{t(`migration_${status}`)}</div>
         </PanelSectionRow>
       )}
-      {info.flavor === "enter-the-wired" && !busy && (
+      {info.steamFlatpak && info.flavor !== "slsteam-moon" && (
+        <PanelSectionRow>
+          <div style={{ fontSize: "12px", color: "#8b929a" }}>{t("moonFlatpakUnsupported")}</div>
+        </PanelSectionRow>
+      )}
+      {info.flavor === "enter-the-wired" && !info.steamFlatpak && !busy && (
         <ActionButton
           label={t("migrateToMoon")}
           onClick={() => confirm(t("migrateToMoon"), t("migrateToMoonWarning"), startRuntimeMigration)}
+        />
+      )}
+      {info.flavor === "none" && !info.steamFlatpak && !busy && (
+        <ActionButton
+          label={t("installMoon")}
+          onClick={() => confirm(t("installMoon"), t("installMoonWarning"), startRuntimeMigration)}
         />
       )}
       {info.flavor === "slsteam-moon" && migration?.migrated && !busy && (

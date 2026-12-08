@@ -585,7 +585,7 @@ async def _enrich_lua_with_linux_depot(appid: int, lua_text: str) -> tuple[str, 
         return lua_text, False
 
 
-async def _process_and_install_lua(appid: int, zip_path: str) -> None:
+async def _process_and_install_lua(appid: int, zip_path: str, keep_pins: bool = False) -> None:
     """Process downloaded zip: extract manifests and lua files."""
     import zipfile
 
@@ -667,10 +667,12 @@ async def _process_and_install_lua(appid: int, zip_path: str) -> None:
             text = data.decode("utf-8", errors="replace")
 
         # Comment out setManifestid() calls to prevent Steam from locking
-        # manifest versions and showing an "Update" button (LuaToolsLinux approach)
+        # manifest versions and showing an "Update" button (LuaToolsLinux approach).
+        # A fix's manifest keeps them: the fix only works on that build, so an
+        # update must not replace it (the original LuaTools' forceLocked).
         processed_lines = []
         for line in text.splitlines(True):
-            if re.match(r"^\s*setManifestid\(", line) and not re.match(r"^\s*--", line):
+            if not keep_pins and re.match(r"^\s*setManifestid\(", line) and not re.match(r"^\s*--", line):
                 line = re.sub(r"^(\s*)", r"\1--", line)
             processed_lines.append(line)
         processed_text = "".join(processed_lines)
@@ -2857,6 +2859,108 @@ async def start_download(appid: int, target_library_path: str = "") -> dict:
     _set_download_state(appid, {"status": "queued", "bytesRead": 0, "totalBytes": 0})
     task = asyncio.create_task(_download_zip_for_app(appid, target_library_path))
     DOWNLOAD_TASKS[appid] = task
+    return {"success": True}
+
+
+def _fix_manifest_zip(appid: int, blob: bytes, dest_root: str) -> str:
+    """A zip _process_and_install_lua can take, from a fix's manifest slot.
+
+    lua.tools serves either a zip (lua + .manifest files) or a bare .lua named
+    like ``<appid>_<fix>.lua``; a bare lua is wrapped as ``<appid>.lua``.
+    """
+    import zipfile
+    path = os.path.join(dest_root, f"{appid}_fix_manifest.zip")
+    if _looks_like_zip(blob):
+        with open(path, "wb") as handle:
+            handle.write(blob)
+        return path
+    text = blob.decode("utf-8", errors="replace")
+    if "addappid" not in text.lower():
+        raise ValueError("not a manifest")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(f"{appid}.lua", text)
+    return path
+
+
+def _lock_fix_build(appid: int) -> None:
+    """On slsteam-moon, also pin the fix's depots in ManifestPins and lock updates:
+    moon locks versions there, not through the lua's setManifestid lines."""
+    try:
+        from runtime import detect_slssteam_flavor
+        if detect_slssteam_flavor() != "slsteam-moon":
+            return
+        from manifest_pins import set_pin
+        from paths import get_stplugin_dir
+        lua = os.path.join(get_stplugin_dir() or "", f"{int(appid)}.lua")
+        with open(lua, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        for depot, gid in re.findall(r'^\s*setManifestid\(\s*(\d+)\s*,\s*"(\d+)"', text, re.M):
+            set_pin(appid, int(depot), gid, True)
+    except Exception as exc:
+        logger.warning(f"DeckTools: could not lock the fix build of {appid}: {exc}")
+
+
+async def _install_fix_manifest(appid: int, fix_id: str, target_library_path: str) -> None:
+    from fix_catalog import resolve_download
+    label = "lua.tools Fixes"
+    _set_download_state(appid, {"status": "downloading", "currentApi": label,
+                                "bytesRead": 0, "totalBytes": 0})
+    resolved = await resolve_download(appid, "luatools", fix_id, "manifest")
+    code = resolved.get("errorCode")
+    if code:
+        error = error_code("source_auth", "lua.tools") if code == "authentication" \
+            else error_code("fix_manifest", code)
+        _set_download_state(appid, {"status": "failed", "error": error, "errorCode": code})
+        return
+    zip_path = ""
+    try:
+        client = await ensure_http_client("fix manifest")
+        chunks = []
+        async with client.stream("GET", resolved["url"], follow_redirects=True, timeout=60) as resp:
+            resp.raise_for_status()
+            total = int(resp.headers.get("Content-Length", "0") or "0")
+            _set_download_state(appid, {"totalBytes": total})
+            read = 0
+            async for chunk in resp.aiter_bytes():
+                if _is_download_cancelled(appid):
+                    raise RuntimeError("cancelled")
+                chunks.append(chunk)
+                read += len(chunk)
+                _set_download_state(appid, {"bytesRead": read})
+        loop = asyncio.get_running_loop()
+        zip_path = await loop.run_in_executor(
+            None, _fix_manifest_zip, appid, b"".join(chunks), ensure_temp_download_dir())
+        _set_download_state(appid, {"status": "processing"})
+        await _process_and_install_lua(appid, zip_path, keep_pins=True)
+        if _is_download_cancelled(appid):
+            raise RuntimeError("cancelled")
+        await loop.run_in_executor(None, _lock_fix_build, appid)
+        await _finalize_install(appid, target_library_path, label)
+    except Exception as exc:
+        if str(exc) != "cancelled":
+            logger.warning(f"DeckTools: fix manifest install failed for {appid}: {exc}")
+            _set_download_state(appid, {"status": "failed", "error": error_code("fix_manifest", exc)})
+    finally:
+        if zip_path and os.path.exists(zip_path):
+            try:
+                os.remove(zip_path)
+            except OSError:
+                pass
+
+
+async def start_fix_manifest_install(appid: int, fix_id: str, target_library_path: str = "") -> dict:
+    """Add a game from the manifest a lua.tools fix ships (start + poll get_download_status)."""
+    try:
+        appid = int(appid)
+    except Exception:
+        return {"success": False, "error": "Invalid appid"}
+    task = DOWNLOAD_TASKS.get(appid)
+    if task and not task.done():
+        return {"success": False, "error": "busy"}
+    logger.info(f"DeckTools: fix manifest install appid={appid} fix={fix_id}")
+    _set_download_state(appid, {"status": "queued", "bytesRead": 0, "totalBytes": 0, "error": None})
+    DOWNLOAD_TASKS[appid] = asyncio.create_task(
+        _install_fix_manifest(appid, str(fix_id or ""), target_library_path))
     return {"success": True}
 
 

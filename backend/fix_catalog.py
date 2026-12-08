@@ -121,6 +121,84 @@ def parse_lua_tools(payload: Any) -> List[Dict]:
     return out
 
 
+def _tag_list(entry: Dict) -> List[Dict]:
+    out = []
+    for tag in entry.get("tags") or []:
+        if isinstance(tag, dict) and tag.get("id") and tag.get("name"):
+            color = str(tag.get("color") or "")
+            out.append({"id": str(tag["id"]), "name": str(tag["name"]),
+                        "slug": str(tag.get("slug") or ""),
+                        "color": color if re.fullmatch(r"#[0-9a-fA-F]{3,8}", color) else ""})
+    return out
+
+
+def _steam_image(url: Any) -> str:
+    """Only Steam CDN artwork is shown; anything else is dropped."""
+    if not isinstance(url, str):
+        return ""
+    match = re.match(r"^https://([a-z0-9.-]+)/", url)
+    host = match.group(1) if match else ""
+    return url if host.endswith((".steamstatic.com", ".akamaihd.net")) else ""
+
+
+def parse_listings(payload: Any) -> Dict[str, List[Dict]]:
+    """lua.tools /api/denuvo/listings -> {"games": [...], "tags": [...]} (pure)."""
+    games, tags = [], []
+    if not isinstance(payload, dict):
+        return {"games": games, "tags": tags}
+    for entry in payload.get("games") or []:
+        if not isinstance(entry, dict):
+            continue
+        appid = str(entry.get("appid") or "")
+        if not appid.isdigit() or int(appid) <= 0:
+            continue
+        games.append({
+            "appid": int(appid),
+            "name": str(entry.get("name") or "").strip() or appid,
+            "image": _steam_image(entry.get("header_image")),
+            "fixCount": int(entry.get("fixCount") or 0) if str(entry.get("fixCount") or "0").isdigit() else 0,
+            "tags": [tag["id"] for tag in _tag_list(entry)],
+        })
+    tags = _tag_list({"tags": payload.get("tags")})
+    return {"games": games, "tags": tags}
+
+
+def parse_game_fixes(payload: Any) -> List[Dict]:
+    """Every lua.tools fix of one game, with its manifest/fix slots (pure).
+
+    Unlike parse_lua_tools this keeps manifest-only and DenuvOwO entries, so
+    the catalogue screen shows what lua.tools shows; "applicable" says whether
+    the fix slot can be applied on Linux.
+    """
+    out = []
+    if not isinstance(payload, dict):
+        return out
+    for entry in payload.get("fixes") or []:
+        if not isinstance(entry, dict):
+            continue
+        fix_id = str(entry.get("id") or "").lower()
+        if not _UUID_RE.match(fix_id):
+            continue
+        has_fix = entry.get("hasFix") is True
+        has_manifest = entry.get("hasManifest") is True
+        if not (has_fix or has_manifest):
+            continue
+        category = classify(entry)
+        out.append({
+            "source": "luatools",
+            "id": fix_id,
+            "title": str(entry.get("title") or "").strip(),
+            "description": str(entry.get("description") or "").strip(),
+            "category": category,
+            "tags": _tag_list(entry),
+            "hasFix": has_fix,
+            "hasManifest": has_manifest,
+            "applicable": has_fix and category != "denuvowo",
+            "createdAt": str(entry.get("createdAt") or ""),
+        })
+    return out
+
+
 def ryuu_fixes_for_app(catalog: Any, appid: int) -> List[Dict]:
     """Usable Ryuu fixes for one app from the fixes.json catalogue."""
     out = []
@@ -241,16 +319,63 @@ async def lua_tools_fixes(appid: int) -> List[Dict]:
         return []
 
 
+LISTINGS_CACHE_FILE = "luatools_listings.json"
+LISTINGS_CACHE_TTL = 30 * 60
+
+
+async def lua_tools_listings(force: bool = False) -> Dict[str, Any]:
+    """Every game with a lua.tools fix (public), cached for half an hour."""
+    from utils import read_json, write_json
+    loop = asyncio.get_running_loop()
+    path = data_path(LISTINGS_CACHE_FILE)
+    cached = await loop.run_in_executor(None, read_json, path)
+    fresh = isinstance(cached.get("at"), (int, float)) and time.time() - cached["at"] < LISTINGS_CACHE_TTL
+    if cached.get("games") and fresh and not force:
+        return {"games": cached["games"], "tags": cached.get("tags", []), "origin": "cache"}
+    try:
+        client = await ensure_http_client("lua.tools listings")
+        resp = await client.get(f"{LUA_TOOLS_API}/api/denuvo/listings", timeout=30)
+        if resp.status_code == 200:
+            parsed = await loop.run_in_executor(None, parse_listings, resp.json())
+            if parsed["games"]:
+                await loop.run_in_executor(None, write_json, path, {"at": time.time(), **parsed})
+                return {**parsed, "origin": "network"}
+        logger.warning(f"DeckTools: lua.tools listings answered HTTP {resp.status_code}")
+    except Exception as exc:
+        logger.warning(f"DeckTools: lua.tools listings unavailable: {exc}")
+    if cached.get("games"):
+        return {"games": cached["games"], "tags": cached.get("tags", []), "origin": "stale"}
+    return {"games": [], "tags": [], "origin": "unavailable"}
+
+
+async def lua_tools_game_fixes(appid: int) -> Optional[List[Dict]]:
+    """All lua.tools fixes of a game for the catalogue screen, or None if unreachable."""
+    try:
+        client = await ensure_http_client("lua.tools fixes")
+        resp = await client.get(f"{LUA_TOOLS_API}/api/denuvo/fixes?appid={int(appid)}", timeout=15)
+        if resp.status_code == 404:
+            return []
+        if resp.status_code != 200:
+            return None
+        return parse_game_fixes(resp.json())
+    except Exception as exc:
+        logger.warning(f"DeckTools: lua.tools fixes unavailable: {exc}")
+        return None
+
+
 async def fixes_for_app(appid: int) -> List[Dict]:
     lua, catalog = await asyncio.gather(lua_tools_fixes(appid), load_ryuu_catalog())
     return rank_fixes(lua + ryuu_fixes_for_app(catalog, appid))
 
 
-async def resolve_download(appid: int, source: str, fix_id: str) -> Dict:
+async def resolve_download(appid: int, source: str, fix_id: str, slot: str = "fix") -> Dict:
     """{"url", "headers"} for a catalogue fix, or {"errorCode"}.
 
     "authentication" means the user must (re)enter the source's login.
+    slot "manifest" (lua.tools only) is the fix's own .lua/zip manifest.
     """
+    if slot not in ("fix", "manifest") or (slot == "manifest" and source != "luatools"):
+        return {"errorCode": "invalid_fix"}
     if source == "luatools":
         import lua_tools_auth
         fix_id = str(fix_id or "").lower()
@@ -263,7 +388,7 @@ async def resolve_download(appid: int, source: str, fix_id: str) -> Dict:
         client = await ensure_http_client("lua.tools download")
         try:
             resp = await client.get(
-                f"{LUA_TOOLS_API}/api/denuvo/download?fix={quote(fix_id)}&slot=fix",
+                f"{LUA_TOOLS_API}/api/denuvo/download?fix={quote(fix_id)}&slot={slot}",
                 headers={"Authorization": f"Bearer {token}"}, timeout=30)
         except Exception:
             return {"errorCode": "download_unavailable"}

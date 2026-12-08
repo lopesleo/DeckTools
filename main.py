@@ -365,8 +365,13 @@ class Plugin:
         return _j(get_game_install_path_response(appid))
 
     async def get_installed_games(self) -> str:
-        from steam_utils import get_installed_games
-        return _j({"success": True, "games": get_installed_games()})
+        try:
+            import asyncio
+            from steam_utils import get_installed_games
+            games = await asyncio.get_running_loop().run_in_executor(None, get_installed_games)
+            return _j({"success": True, "games": games})
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
 
     async def get_steam_libraries(self) -> str:
         from steam_utils import get_steam_libraries
@@ -512,6 +517,37 @@ class Plugin:
     async def apply_catalog_fix(self, appid: int, source: str, fix_id: str, fix_type: str = "", game_name: str = "") -> str:
         from fixes import apply_catalog_fix
         return _j(await apply_catalog_fix(appid, source, fix_id, fix_type, game_name))
+
+    async def resolve_online_fix(self, appid: int, game_name: str = "") -> str:
+        try:
+            from fixes import resolve_online_fix
+            return _j(await resolve_online_fix(appid, game_name))
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
+    async def get_fix_listings(self, force: bool = False) -> str:
+        try:
+            from fix_catalog import lua_tools_listings
+            return _j({"success": True, **await lua_tools_listings(bool(force))})
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
+    async def get_luatools_game_fixes(self, appid: int) -> str:
+        try:
+            from fix_catalog import lua_tools_game_fixes
+            fixes = await lua_tools_game_fixes(int(appid))
+            if fixes is None:
+                return _j({"success": False, "error": "luatools_unavailable"})
+            return _j({"success": True, "fixes": fixes})
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
+    async def install_fix_manifest(self, appid: int, fix_id: str, target_library_path: str = "") -> str:
+        try:
+            from downloads import start_fix_manifest_install
+            return _j(await start_fix_manifest_install(appid, fix_id, target_library_path))
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
 
     async def get_proton_status(self, appid: int) -> str:
         from fixes import get_proton_status

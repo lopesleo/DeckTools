@@ -25,18 +25,8 @@ import {
   addGameDlcs,
   removeGameDlcs,
   checkGameDlcsStatus,
-  checkForFixes,
-  applyGameFix,
-  getApplyFixStatus,
-  cancelApplyFix,
   getInstalledFixes,
-  unfixGame,
-  getUnfixStatus,
   applyLinuxNativeFix,
-  applyCatalogFix,
-  getProtonStatus,
-  CatalogFix,
-  ProtonStatus,
   uninstallGameFull,
   fetchAppName,
   repairAppmanifest,
@@ -63,8 +53,7 @@ import { SourceAvailability } from "../components/SourceAvailability";
 import { ProtonDbBadge } from "../components/ProtonDbBadge";
 import { NativeInstall } from "../components/NativeInstall";
 import { ManifestPins } from "../components/ManifestPins";
-import { signInToLuaTools } from "../components/LuaToolsAccount";
-import { applyFixLaunchOptions, clearFixLaunchOptions } from "../fixLaunch";
+import { ROUTE_GAME_FIXES } from "../routes";
 
 interface GameDetailProps {
   appid: number;
@@ -103,10 +92,7 @@ export function GameDetail({ appid }: GameDetailProps) {
   const [hasToken, setHasToken] = useState(false);
   const [hasDlcs, setHasDlcs] = useState(false);
   const [dlcCount, setDlcCount] = useState(0);
-  const [fixes, setFixes] = useState<any>(null);
-  const [fixStatus, setFixStatus] = useState<any>(null);
   const [installedFixes, setInstalledFixes] = useState<InstalledFix[]>([]);
-  const [protonStatus, setProtonStatus] = useState<ProtonStatus | null>(null);
   const [confirmUninstall, setConfirmUninstall] = useState(false);
   const [showAdvancedOptions, setShowAdvancedOptions] = useState(false);
   const [removeCompatdata, setRemoveCompatdata] = useState(false);
@@ -230,33 +216,6 @@ export function GameDetail({ appid }: GameDetailProps) {
     }, 1000);
     return () => clearInterval(interval);
   }, [downloadState, appid, t]);
-
-  // Poll fix status
-  useEffect(() => {
-    if (
-      !fixStatus ||
-      ["done", "failed", "cancelled"].includes(fixStatus.status)
-    ) {
-      return;
-    }
-    const interval = setInterval(async () => {
-      const status = await getApplyFixStatus(appid);
-      if (status.success && status.state) {
-        setFixStatus(status.state);
-        if (status.state.status === "done") {
-          toast(t("toastSuccess"), gameName);
-          loadInstalledFixes();
-          const outcome = await applyFixLaunchOptions(appid);
-          if (outcome === "applied") toast(t("fixLaunchOptionsSet"), gameName, 5000);
-          else if (outcome === "failed") toast(t("toastError"), t("fixLaunchOptionsFailed"), 5000);
-        } else if (status.state.status === "failed") {
-          if (status.state.errorCode) handleFixError(status.state.errorCode, status.state.source || "");
-          else toast(t("toastError"), status.state.error || gameName, 5000);
-        }
-      }
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [fixStatus, appid]);
 
   // Poll achievement generation status
   useEffect(() => {
@@ -397,99 +356,6 @@ export function GameDetail({ appid }: GameDetailProps) {
       } else {
         toast(t("toastError"), result.message || result.error || "", 4000);
       }
-    }
-  };
-
-  const handleCheckFixes = async () => {
-    setBusy("fixes");
-    const result = await checkForFixes(appid);
-    setBusy("");
-    if (result.success) {
-      setFixes(result);
-      getProtonStatus(appid).then((p) => { if (p?.success) setProtonStatus(p); });
-      const hasAny = result.genericFix?.available || result.onlineFix?.available
-        || (result.catalog?.length ?? 0) > 0;
-      toast(
-        hasAny ? t("toastFixesFound") : t("toastNoFixes"),
-        gameName,
-      );
-    } else {
-      toast(t("toastError"), result.error || t("failedToCheck"), 4000);
-    }
-  };
-
-  const handleApplyFix = async (url: string, fixType: string) => {
-    if (!installPath) {
-      toast(t("toastError"), t("installPathNotFound"), 4000);
-      return;
-    }
-    const result = await applyGameFix(
-      appid,
-      url,
-      installPath,
-      fixType,
-      gameName,
-    );
-    if (result.success) {
-      setFixStatus({ status: "queued" });
-    }
-  };
-
-  const handleFixError = (code: string, source: string) => {
-    if (code === "authentication" && source === "luatools") {
-      toast(t("fixNeedsLuaTools"), gameName, 5000);
-      signInToLuaTools(t, (title, body) => toast(title, body), () => toast(t("fixTryAgain"), gameName));
-    } else if (code === "authentication" && source === "ryuu") {
-      toast(t("toastError"), t("fixNeedsRyuu"), 6000);
-    } else {
-      toast(t("toastError"), t(`fixErr_${code}`), 5000);
-    }
-  };
-
-  const handleApplyCatalogFix = async (fix: CatalogFix) => {
-    const label = `${t(`fixCat_${fix.category}`)} (${fix.source === "luatools" ? "lua.tools" : "Ryuu"})`;
-    const result = await applyCatalogFix(appid, fix.source, fix.id, label, gameName);
-    if (result.success) {
-      setFixStatus({ status: "queued" });
-    } else {
-      handleFixError(result.errorCode || "download_unavailable", fix.source);
-    }
-  };
-
-  const handleCancelFix = async () => {
-    await cancelApplyFix(appid);
-    setFixStatus((prev: any) => ({ ...prev, status: "cancelled" }));
-  };
-
-  const handleRemoveFix = async (fixDate?: string) => {
-    setBusy("unfix");
-    toast(t("toastFixRemoving"), gameName, 2000);
-    const result = await unfixGame(appid, installPath, fixDate || "");
-    if (result.success) {
-      // Poll unfix status
-      const poll = setInterval(async () => {
-        const status = await getUnfixStatus(appid);
-        if (status.success && status.state) {
-          if (status.state.status === "done") {
-            clearInterval(poll);
-            setBusy("");
-            toast(t("toastFixRemoved", status.state.filesRemoved || 0), gameName);
-            loadInstalledFixes();
-            // Other fixes still applied: recompute from what is left; otherwise restore.
-            if (fixDate && installedFixes.length > 1) await applyFixLaunchOptions(appid);
-            else if (await clearFixLaunchOptions(appid)) toast(t("fixLaunchOptionsCleared"), gameName);
-          } else if (status.state.status === "failed") {
-            clearInterval(poll);
-            setBusy("");
-            toast(t("toastError"), status.state.error || "", 4000);
-          }
-        }
-      }, 500);
-      // Safety timeout
-      setTimeout(() => { clearInterval(poll); setBusy(""); }, 30000);
-    } else {
-      setBusy("");
-      toast(t("toastError"), result.error || "", 4000);
     }
   };
 
@@ -674,18 +540,6 @@ export function GameDetail({ appid }: GameDetailProps) {
   const isDownloading =
     downloadState &&
     !["done", "failed", "cancelled", undefined].includes(downloadState.status);
-
-  const isFixInProgress =
-    fixStatus &&
-    !["done", "failed", "cancelled"].includes(fixStatus.status);
-
-  const fixStatusLabel = (() => {
-    if (!fixStatus) return "";
-    if (fixStatus.status === "downloading") return t("statusDownloading");
-    if (fixStatus.status === "extracting") return t("extracting");
-    if (fixStatus.status === "queued") return t("statusQueued");
-    return fixStatus.status;
-  })();
 
   const dlcLabel = hasDlcs
     ? `${t("removeDlcs")}${dlcCount > 0 ? ` (${dlcCount})` : ""}`
@@ -999,77 +853,17 @@ export function GameDetail({ appid }: GameDetailProps) {
         ) : null}
       </PanelSection>
 
-      {/* Fixes */}
+      {/* Fixes: their own screen */}
       <PanelSection title={t("fixes")}>
         <ActionButton
-          label={busy === "fixes" ? t("checkingForFixes") : t("checkForFixes")}
-          onClick={handleCheckFixes}
-          disabled={busy === "fixes"}
+          label={t("openFixes")}
+          description={installedFixes.length ? t("fixesInstalledCount", installedFixes.length) : t("openFixesDesc")}
+          onClick={() => Navigation.Navigate(`${ROUTE_GAME_FIXES}/${appid}`)}
+          variant="primary"
         />
-        {fixes && (
-          <>
-            {fixes.genericFix?.available && (
-              <ActionButton
-                label={t("applyGenericFix")}
-                onClick={() =>
-                  handleApplyFix(fixes.genericFix.url, "Generic Fix")
-                }
-                variant="primary"
-                disabled={!!isFixInProgress}
-              />
-            )}
-            {fixes.onlineFix?.available && (
-              <ActionButton
-                label={t("applyOnlineFix")}
-                onClick={() =>
-                  handleApplyFix(fixes.onlineFix.url, "Online Fix (Unsteam)")
-                }
-                variant="primary"
-                disabled={!!isFixInProgress}
-              />
-            )}
-            {protonStatus?.needsForcedProton && (fixes.catalog?.length ?? 0) > 0 && (
-              <PanelSectionRow>
-                <div style={{ color: "#ffaa00", fontSize: "12px" }}>
-                  {t("fixNeedsProton")}
-                </div>
-              </PanelSectionRow>
-            )}
-            {(fixes.catalog ?? []).map((fix: CatalogFix) => (
-              <ActionButton
-                key={`${fix.source}:${fix.id}`}
-                label={`${t(`fixCat_${fix.category}`)} · ${fix.source === "luatools" ? "lua.tools" : "Ryuu"}`
-                  + (fix.title ? ` · ${fix.title}` : "") + (fix.size ? ` (${fix.size})` : "")}
-                onClick={() => handleApplyCatalogFix(fix)}
-                disabled={!!isFixInProgress}
-              />
-            ))}
-            {!fixes.genericFix?.available && !fixes.onlineFix?.available
-              && !(fixes.catalog?.length) && (
-              <PanelSectionRow>
-                <div style={{ color: "#8b929a", fontSize: "12px" }}>
-                  {t("noFixesAvailable")}
-                </div>
-              </PanelSectionRow>
-            )}
-          </>
-        )}
-        {isFixInProgress && (
-          <>
-            <PanelSectionRow>
-              <ProgressBar
-                value={fixStatus.bytesRead || 0}
-                max={fixStatus.totalBytes || 1}
-                label={fixStatusLabel}
-              />
-            </PanelSectionRow>
-            <ActionButton
-              label={t("cancelFix")}
-              onClick={handleCancelFix}
-              variant="danger"
-            />
-          </>
-        )}
+      </PanelSection>
+
+      <PanelSection title={t("gameTools")}>
         <ActionButton
           label={t("applyLinuxNativeFix")}
           onClick={handleNativeFix}
@@ -1121,53 +915,7 @@ export function GameDetail({ appid }: GameDetailProps) {
 
       {hasLua && <ManifestPins appid={appid} toast={(title, body) => toast(title, body)} />}
 
-      {/* Installed Fixes */}
-      {installedFixes.length > 0 && (
-        <PanelSection title={t("installedFixes")}>
-          {installedFixes.map((fix, idx) => (
-            <PanelSectionRow key={idx}>
-              <div>
-                <div style={{ fontSize: "12px", color: "#dcdedf" }}>
-                  {fix.fixType} — {t("fixFiles", fix.filesCount)}
-                </div>
-                <div style={{ fontSize: "11px", color: "#8b929a" }}>
-                  {t("fixApplied", fix.date)}
-                </div>
-              </div>
-            </PanelSectionRow>
-          ))}
-          {installedFixes.length === 1 ? (
-            <ActionButton
-              label={busy === "unfix" ? t("toastFixRemoving") : t("removeFix")}
-              onClick={() => handleRemoveFix(installedFixes[0].date)}
-              variant="danger"
-              disabled={busy === "unfix"}
-            />
-          ) : (
-            <>
-              {installedFixes.map((fix, idx) => (
-                <ActionButton
-                  key={idx}
-                  label={
-                    busy === "unfix"
-                      ? t("toastFixRemoving")
-                      : `${t("removeFix")} — ${fix.fixType}`
-                  }
-                  onClick={() => handleRemoveFix(fix.date)}
-                  variant="danger"
-                  disabled={busy === "unfix"}
-                />
-              ))}
-              <ActionButton
-                label={busy === "unfix" ? t("toastFixRemoving") : t("removeAllFixes")}
-                onClick={() => handleRemoveFix()}
-                variant="danger"
-                disabled={busy === "unfix"}
-              />
-            </>
-          )}
-        </PanelSection>
-      )}
+
 
       {/* Uninstall */}
       <PanelSection title={t("dangerZone")}>

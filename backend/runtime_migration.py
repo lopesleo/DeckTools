@@ -322,9 +322,11 @@ def _busy() -> bool:
 
 
 async def start_migration() -> Dict:
-    from runtime import detect_slssteam_flavor
+    from runtime import detect_slssteam_flavor, steam_is_flatpak
     if _busy():
         return {"success": False, "error": "busy"}
+    if steam_is_flatpak():
+        return {"success": False, "error": "flatpak_steam_unsupported"}
     if detect_slssteam_flavor() == "slsteam-moon":
         return {"success": False, "error": "already_slsteam_moon"}
     _set(status="queued", error=None)

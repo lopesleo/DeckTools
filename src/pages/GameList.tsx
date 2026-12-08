@@ -26,7 +26,7 @@ import {
   repairSlssteamHeadcrab,
 } from "../api";
 import { showLibraryPicker } from "../components/LibraryPickerModal";
-import { ROUTE_GAME_DETAIL, ROUTE_SETTINGS, ROUTE_DOWNLOADS } from "../routes";
+import { ROUTE_GAME_DETAIL, ROUTE_SETTINGS, ROUTE_DOWNLOADS, ROUTE_FIX_CATALOG } from "../routes";
 import { useT, formatDownloadError } from "../i18n";
 import { toaster } from "@decky/api";
 
@@ -821,6 +821,14 @@ export function GameList() {
             onClick={() => Navigation.Navigate(ROUTE_DOWNLOADS)}
           >
             {t("activeDownloads")}
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            onClick={() => Navigation.Navigate(ROUTE_FIX_CATALOG)}
+          >
+            {t("fixCatalogTitle")}
           </ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>

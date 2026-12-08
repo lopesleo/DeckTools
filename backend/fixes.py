@@ -61,7 +61,7 @@ ONLINE_FIX_URL = "https://files.luatools.work/OnlineFix1/{appid}.zip"
 # Hosts a fix archive may be downloaded from.  apply_game_fix takes the URL
 # from the frontend, and the archive is unpacked into a game folder as root,
 # so only the mirrors this backend itself resolves are accepted.
-ALLOWED_FIX_HOSTS = {"files.luatools.work", "index.luatools.work"}
+ALLOWED_FIX_HOSTS = {"files.luatools.work", "index.luatools.work", "api.perondepot.xyz"}
 
 
 def _fix_url_allowed(url: str) -> bool:
@@ -195,13 +195,58 @@ async def check_for_fixes(appid: int) -> dict:
     return result
 
 
+_ONLINEFIX_CACHE = "onlinefix_index.json"
+
+
+async def resolve_online_fix(appid: int, game_name: str = "") -> dict:
+    """Online Fix from the perondepot mirror, found by the game's name (no login)."""
+    import onlinefix
+    from utils import read_json, write_json
+    try:
+        appid = int(appid)
+    except Exception:
+        return {"success": False, "error": "Invalid appid"}
+    name = str(game_name or "").strip()
+    if not name:
+        try:
+            name = await fetch_app_name(appid) or ""
+        except Exception:
+            name = ""
+    if not name:
+        return {"success": True, "found": False}
+
+    client = await ensure_http_client("online-fix mirror")
+    loop = asyncio.get_running_loop()
+    cache_path = data_path(_ONLINEFIX_CACHE)
+    cached = await loop.run_in_executor(None, read_json, cache_path)
+
+    async def get(url: str, timeout: float):
+        resp = await client.get(url, timeout=timeout)
+        return resp.status_code, resp.text
+
+    def write(body: str) -> None:
+        try:
+            write_json(cache_path, {"at": time.time(), "body": body})
+        except Exception as exc:
+            logger.warning(f"DeckTools: online-fix index cache not saved: {exc}")
+
+    body, origin = await onlinefix.fetch_index(get, lambda: cached, write)
+    if not body:
+        return {"success": False, "error": "online_fix_index_unavailable"}
+    entry = await loop.run_in_executor(None, onlinefix.find_fix, body, name)
+    if not entry:
+        return {"success": True, "found": False, "origin": origin}
+    return {"success": True, "found": True, "url": onlinefix.fix_url(entry),
+            "name": entry["name"], "origin": origin}
+
+
 class FixAuthError(Exception):
     """The fix host refused the saved login."""
 
 
 async def _download_and_extract_fix(appid: int, download_url: str, install_path: str, fix_type: str,
                                     game_name: str = "", headers: Dict[str, str] | None = None,
-                                    source: str = "") -> None:
+                                    source: str = "", fix_id: str = "") -> None:
     client = await ensure_http_client("fix download")
     dest_zip = ""
     try:
@@ -228,13 +273,14 @@ async def _download_and_extract_fix(appid: int, download_url: str, install_path:
                     read = int(_get_fix_download_state(appid).get("bytesRead", 0)) + len(chunk)
                     _set_fix_download_state(appid, {"bytesRead": read})
 
-        if not zipfile.is_zipfile(dest_zip):
+        if not _archive_kind(dest_zip):
             raise ValueError("invalid_archive")
         _set_fix_download_state(appid, {"status": "extracting"})
 
         # Run extraction in executor (blocking I/O)
         loop = asyncio.get_event_loop()
-        await loop.run_in_executor(None, _extract_fix_sync, appid, dest_zip, install_path, fix_type, game_name, download_url)
+        await loop.run_in_executor(None, _extract_fix_sync, appid, dest_zip, install_path, fix_type, game_name,
+                                   download_url, fix_id)
 
     except Exception as exc:
         if str(exc) == "cancelled":
@@ -304,7 +350,62 @@ def _run_extractor(tool: str, archive: str, dest: str) -> bool:
         return False
 
 
-def _extract_nested_archives(install_path: str, extracted_files: list, note) -> None:
+def _unpack_with_tool(tool: str, archive: str, install_path: str, base: str, note, prepare=None) -> bool:
+    """Unpack a .rar/.7z into install_path/base through a private staging folder.
+
+    Links and special files are refused, and every path is checked to stay
+    inside the game folder.
+    """
+    stage = tempfile.mkdtemp(prefix="decktools_fix_")
+    try:
+        if not _run_extractor(tool, archive, stage):
+            logger.warning(f"DeckTools: could not unpack archive {os.path.basename(archive)}")
+            return False
+        entries = []
+        unsafe = False
+        for root, dirs, files in os.walk(stage):
+            for name in dirs + files:
+                full = os.path.join(root, name)
+                if os.path.islink(full) or not (os.path.isdir(full) or os.path.isfile(full)):
+                    unsafe = True
+            for name in files:
+                entries.append(os.path.relpath(os.path.join(root, name), stage).replace(os.sep, "/"))
+        if unsafe or len(entries) > _MAX_NESTED_ENTRIES:
+            logger.warning(f"DeckTools: archive {os.path.basename(archive)} refused (links or too many entries)")
+            return False
+        for entry in entries:
+            target_rel = posixpath.join(base, entry) if base else entry
+            if not _is_path_safe(install_path, target_rel):
+                continue
+            target = os.path.join(install_path, target_rel)
+            existed = os.path.exists(target)
+            if prepare:
+                prepare(target_rel)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copyfile(os.path.join(stage, entry), target)
+            note(target_rel, existed)
+        return True
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def _archive_kind(path: str) -> str:
+    """zip | rar | 7z | "" from the file's magic bytes."""
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(8)
+    except OSError:
+        return ""
+    if zipfile.is_zipfile(path):
+        return "zip"
+    if head.startswith(b"Rar!\x1a\x07"):
+        return "rar"
+    if head.startswith(b"7z\xbc\xaf\x27\x1c"):
+        return "7z"
+    return ""
+
+
+def _extract_nested_archives(install_path: str, extracted_files: list, note, prepare=None) -> None:
     """Unpack .rar/.7z the fix shipped inside its zip (the archive *is* the crack).
 
     Best effort: without an extractor the archive is left in place and logged.
@@ -322,35 +423,7 @@ def _extract_nested_archives(install_path: str, extracted_files: list, note) -> 
         archive = os.path.join(install_path, rel)
         if _SECONDARY_VOLUME_RE.search(rel) or not os.path.isfile(archive):
             continue
-        stage = tempfile.mkdtemp(prefix="decktools_fix_")
-        try:
-            if not _run_extractor(tool, archive, stage):
-                logger.warning(f"DeckTools: could not unpack nested archive {rel}")
-                continue
-            entries = []
-            unsafe = False
-            for root, dirs, files in os.walk(stage):
-                for name in dirs + files:
-                    full = os.path.join(root, name)
-                    if os.path.islink(full) or not (os.path.isdir(full) or os.path.isfile(full)):
-                        unsafe = True
-                for name in files:
-                    entries.append(os.path.relpath(os.path.join(root, name), stage).replace(os.sep, "/"))
-            if unsafe or len(entries) > _MAX_NESTED_ENTRIES:
-                logger.warning(f"DeckTools: nested archive {rel} refused (links or too many entries)")
-                continue
-            base = posixpath.dirname(rel)
-            for entry in entries:
-                target_rel = posixpath.join(base, entry) if base else entry
-                if not _is_path_safe(install_path, target_rel):
-                    continue
-                target = os.path.join(install_path, target_rel)
-                existed = os.path.exists(target)
-                os.makedirs(os.path.dirname(target), exist_ok=True)
-                shutil.copyfile(os.path.join(stage, entry), target)
-                note(target_rel, existed)
-        finally:
-            shutil.rmtree(stage, ignore_errors=True)
+        _unpack_with_tool(tool, archive, install_path, posixpath.dirname(rel), note, prepare)
 
     # The volumes are spent once their contents are out.
     for rel in [r for r in extracted_files if _NESTED_ARCHIVE_RE.search(r) or _SECONDARY_VOLUME_RE.search(r)]:
@@ -361,19 +434,53 @@ def _extract_nested_archives(install_path: str, extracted_files: list, note) -> 
         extracted_files.remove(rel)
 
 
-def _extract_fix_sync(appid: int, dest_zip: str, install_path: str, fix_type: str, game_name: str, download_url: str) -> None:
-    """Synchronous extraction of fix zip (runs in executor)."""
+def fix_record_key(fix_type: str, source: str = "", fix_id: str = "") -> str:
+    """Revert-record key: a lua.tools fix keeps its bare id, as the original
+    LuaTools names it; anything else is keyed by source or by fix type."""
+    if fix_id:
+        return fix_id if source in ("", "luatools") else f"{source}-{fix_id}"
+    return re.sub(r"[^a-z0-9]+", "-", (fix_type or "fix").lower()).strip("-") or "fix"
+
+
+def _extract_fix_sync(appid: int, dest_zip: str, install_path: str, fix_type: str, game_name: str,
+                      download_url: str, fix_id: str = "") -> None:
+    """Synchronous extraction of fix zip (runs in executor).
+
+    Every file the fix overwrites is backed up first (fix_backup), so
+    removing the fix puts the game's own files back.
+    """
     from proton import is_launcher
+    from fix_backup import Recorder
 
     extracted_files = []
     new_launchers = []
+    recorder = Recorder(install_path, appid, fix_id or fix_record_key(fix_type))
 
     def _note(rel_path: str, existed: bool) -> None:
         rel = rel_path.replace("\\", "/")
         extracted_files.append(rel)
+        recorder.after(rel)
         if not existed and is_launcher(rel):
             new_launchers.append(rel)
 
+    kind = _archive_kind(dest_zip)
+    if kind in ("rar", "7z"):
+        tool = _find_extractor()
+        if not tool:
+            _set_fix_download_state(appid, {"status": "failed", "errorCode": "no_extractor",
+                                            "error": "7z or bsdtar is needed to open this fix"})
+            return
+        if not _unpack_with_tool(tool, dest_zip, install_path, "", _note, recorder.before):
+            _set_fix_download_state(appid, {"status": "failed", "errorCode": "invalid_archive",
+                                            "error": "The fix archive could not be unpacked"})
+            return
+    else:
+        _extract_zip_members(appid, dest_zip, install_path, _note, recorder.before)
+    _write_fix_record(appid, dest_zip, install_path, fix_type, game_name, download_url,
+                      extracted_files, new_launchers, recorder)
+
+
+def _extract_zip_members(appid: int, dest_zip: str, install_path: str, _note, prepare=None) -> None:
     with zipfile.ZipFile(dest_zip, "r") as archive:
         all_names = archive.namelist()
         appid_folder = f"{appid}/"
@@ -398,6 +505,8 @@ def _extract_fix_sync(appid: int, dest_zip: str, install_path: str, fix_type: st
                     os.makedirs(os.path.dirname(target), exist_ok=True)
                     if not member.endswith("/"):
                         existed = os.path.exists(target)
+                        if prepare:
+                            prepare(target_path)
                         with open(target, "wb") as output:
                             output.write(source.read())
                         _note(target_path, existed)
@@ -410,10 +519,26 @@ def _extract_fix_sync(appid: int, dest_zip: str, install_path: str, fix_type: st
                     logger.warning(f"Zip Slip blocked: {member}")
                     continue
                 existed = os.path.exists(os.path.join(install_path, member))
+                if prepare:
+                    prepare(member)
                 archive.extract(member, install_path)
                 _note(member, existed)
 
-    _extract_nested_archives(install_path, extracted_files, _note)
+
+def _write_fix_record(appid: int, dest_zip: str, install_path: str, fix_type: str, game_name: str,
+                      download_url: str, extracted_files: list, new_launchers: list,
+                      recorder=None) -> None:
+    from proton import is_launcher
+
+    def _note(rel_path: str, existed: bool) -> None:
+        rel = rel_path.replace("\\", "/")
+        extracted_files.append(rel)
+        if recorder:
+            recorder.after(rel)
+        if not existed and is_launcher(rel):
+            new_launchers.append(rel)
+
+    _extract_nested_archives(install_path, extracted_files, _note, recorder.before if recorder else None)
 
     # Handle unsteam.ini placeholder replacement
     if fix_type.lower() == "online fix (unsteam)":
@@ -428,9 +553,13 @@ def _extract_fix_sync(appid: int, dest_zip: str, install_path: str, fix_type: st
                         if updated != contents:
                             with open(ini_path, "w", encoding="utf-8") as f:
                                 f.write(updated)
+                            if recorder:
+                                recorder.after(rel_path)
                     except Exception:
                         pass
                 break
+
+    record_key = recorder.key if recorder and recorder.save() else ""
 
     # Write fix log
     log_file_path = os.path.join(install_path, f"luatools-fix-log-{appid}.log")
@@ -451,6 +580,8 @@ def _extract_fix_sync(appid: int, dest_zip: str, install_path: str, fix_type: st
             f.write(f"Fix Type: {fix_type}\n")
             # Presigned links carry a signature in the query: keep only the path.
             f.write(f"Download URL: {download_url.split('?')[0]}\n")
+            if record_key:
+                f.write(f"Record: {record_key}\n")
             for launcher in new_launchers:
                 f.write(f"Launcher: {launcher}\n")
             f.write("Files:\n")
@@ -508,7 +639,8 @@ async def apply_catalog_fix(appid: int, source: str, fix_id: str, fix_type: str 
     label = fix_type or f"{source} fix"
     asyncio.create_task(_download_and_extract_fix(
         appid, resolved["url"], install_path, label, game_name,
-        headers=resolved.get("headers") or {}, source=source))
+        headers=resolved.get("headers") or {}, source=source,
+        fix_id=fix_record_key(label, source, str(fix_id or ""))))
     return {"success": True}
 
 
@@ -534,8 +666,51 @@ def cancel_apply_fix(appid: int) -> dict:
     return {"success": True}
 
 
+def _split_fix_log(text: str) -> list:
+    """``[{"date", "record", "files", "raw"}]`` per [FIX] block; one dateless block for old logs."""
+    blocks = []
+    if "[FIX]" not in text:
+        files, in_files = [], False
+        for line in text.split("\n"):
+            line = line.strip()
+            if line == "Files:":
+                in_files = True
+            elif in_files and line:
+                files.append(line)
+        return [{"date": "", "record": "", "files": files, "raw": ""}]
+    for chunk in text.split("[FIX]"):
+        if not chunk.strip():
+            continue
+        block = {"date": "", "record": "", "files": [], "raw": []}
+        in_files = False
+        for line in chunk.split("\n"):
+            stripped = line.strip()
+            if stripped in ("[/FIX]", "---"):
+                break
+            block["raw"].append(line)
+            if stripped.startswith("Date:"):
+                block["date"] = stripped[len("Date:"):].strip()
+            elif stripped.startswith("Record:"):
+                block["record"] = stripped[len("Record:"):].strip()
+            elif stripped == "Files:":
+                in_files = True
+            elif in_files and stripped:
+                block["files"].append(stripped)
+        block["raw"] = "[FIX]\n" + "\n".join(block["raw"]).strip("\n") + "\n[/FIX]"
+        blocks.append(block)
+    return blocks
+
+
 def _unfix_game_worker(appid: int, install_path: str, fix_date: str = "") -> None:
-    """Synchronous un-fix worker (runs in executor)."""
+    """Synchronous un-fix worker (runs in executor).
+
+    A fix with a revert record gets the game's own files back (fix_backup);
+    one from an older log, without a record, just has its files deleted.
+    A revert that hits a file changed since, or a locked one, keeps its log
+    entry and backups so it can be retried.
+    """
+    from fix_backup import read_record, revert
+
     try:
         log_file_path = os.path.join(install_path, f"luatools-fix-log-{appid}.log")
         if not os.path.exists(log_file_path):
@@ -543,72 +718,59 @@ def _unfix_game_worker(appid: int, install_path: str, fix_date: str = "") -> Non
             return
 
         _set_unfix_state(appid, {"status": "removing", "progress": "Reading log file..."})
-        files_to_delete = set()
-        remaining_fixes = []
-
         with open(log_file_path, "r", encoding="utf-8") as handle:
-            log_content = handle.read()
+            blocks = _split_fix_log(handle.read())
 
-        if "[FIX]" in log_content:
-            fix_blocks = log_content.split("[FIX]")
-            for block in fix_blocks:
-                if not block.strip():
+        targets = [b for b in blocks if not fix_date or b["date"] == fix_date]
+        keep = [b for b in blocks if b not in targets]
+        # Newest first: a later fix may have overwritten an earlier one's files.
+        targets.reverse()
+
+        deleted = restored = conflicts = errors = 0
+        conflict_file = ""
+        for block in targets:
+            if block["record"]:
+                if read_record(install_path, block["record"]) is not None:
+                    result = revert(install_path, block["record"])
+                    restored += result["restored"]
+                    deleted += result["deleted"]
+                    if not result["ok"]:
+                        conflicts += result["conflicts"]
+                        errors += result["errors"]
+                        conflict_file = conflict_file or result["conflictFile"]
+                        keep.append(block)
                     continue
-                lines = block.split("\n")
-                in_files_section = False
-                block_date = None
-                block_lines = []
-                for line in lines:
-                    line_stripped = line.strip()
-                    if line_stripped == "[/FIX]" or line_stripped == "---":
-                        break
-                    if line_stripped.startswith("Date:"):
-                        block_date = line_stripped.replace("Date:", "").strip()
-                    block_lines.append(line)
-                    if line_stripped == "Files:":
-                        in_files_section = True
-                    elif in_files_section and line_stripped:
-                        if not fix_date or (block_date and block_date == fix_date):
-                            files_to_delete.add(line_stripped)
-                if fix_date and block_date and block_date != fix_date:
-                    remaining_fixes.append("[FIX]\n" + "\n".join(block_lines) + "\n[/FIX]")
-        else:
-            lines = log_content.split("\n")
-            in_files_section = False
-            for line in lines:
-                line = line.strip()
-                if line == "Files:":
-                    in_files_section = True
-                elif in_files_section and line:
-                    files_to_delete.add(line)
+            for file_path in block["files"]:
+                try:
+                    if not _is_path_safe(install_path, file_path):
+                        logger.warning(f"DeckTools: unfix skipped path outside the game: {file_path}")
+                        continue
+                    full_path = os.path.join(install_path, file_path)
+                    if os.path.isfile(full_path):
+                        os.remove(full_path)
+                        deleted += 1
+                except Exception:
+                    pass
 
-        _set_unfix_state(appid, {"status": "removing", "progress": f"Removing {len(files_to_delete)} files..."})
-        deleted_count = 0
-        for file_path in files_to_delete:
-            try:
-                if not _is_path_safe(install_path, file_path):
-                    logger.warning(f"DeckTools: unfix skipped path outside the game: {file_path}")
-                    continue
-                full_path = os.path.join(install_path, file_path)
-                if os.path.isfile(full_path):
-                    os.remove(full_path)
-                    deleted_count += 1
-            except Exception:
-                pass
-
-        if remaining_fixes:
-            try:
+        remaining = [b["raw"] for b in blocks if b in keep and b["raw"]]
+        try:
+            if remaining:
                 with open(log_file_path, "w", encoding="utf-8") as handle:
-                    handle.write("\n\n---\n\n".join(remaining_fixes))
-            except Exception:
-                pass
-        else:
-            try:
+                    handle.write("\n\n---\n\n".join(remaining) + "\n")
+            else:
                 os.remove(log_file_path)
-            except Exception:
-                pass
+        except Exception:
+            pass
 
-        _set_unfix_state(appid, {"status": "done", "success": True, "filesRemoved": deleted_count})
+        if conflicts or errors:
+            _set_unfix_state(appid, {
+                "status": "failed", "errorCode": "revert_conflict" if conflicts else "revert_partial",
+                "conflictFile": conflict_file, "filesRemoved": deleted, "filesRestored": restored,
+                "error": f"{conflicts} conflict(s), {errors} error(s)",
+            })
+            return
+        _set_unfix_state(appid, {"status": "done", "success": True, "filesRemoved": deleted,
+                                 "filesRestored": restored})
     except Exception as exc:
         _set_unfix_state(appid, {"status": "failed", "error": str(exc)})
 
@@ -629,7 +791,7 @@ async def unfix_game(appid: int, install_path: str = "", fix_date: str = "") -> 
     if not os.path.exists(resolved_path):
         return {"success": False, "error": "Install path does not exist"}
 
-    _set_unfix_state(appid, {"status": "queued", "progress": "", "error": None})
+    UNFIX_STATE[appid] = {"status": "queued", "progress": "", "error": None}
     loop = asyncio.get_event_loop()
     loop.run_in_executor(None, _unfix_game_worker, appid, resolved_path, fix_date or "")
     return {"success": True}
@@ -698,7 +860,7 @@ def get_installed_fixes() -> dict:
                             for block in log_content.split("[FIX]"):
                                 if not block.strip():
                                     continue
-                                fix_data = {"appid": appid, "gameName": game_name, "installPath": full_path, "date": "", "fixType": "", "downloadUrl": "", "filesCount": 0, "files": []}
+                                fix_data = {"appid": appid, "gameName": game_name, "installPath": full_path, "date": "", "fixType": "", "downloadUrl": "", "record": "", "filesCount": 0, "files": []}
                                 in_files = False
                                 files = []
                                 for line in block.split("\n"):
@@ -711,6 +873,8 @@ def get_installed_fixes() -> dict:
                                         fix_data["fixType"] = line.replace("Fix Type:", "").strip()
                                     elif line.startswith("Download URL:"):
                                         fix_data["downloadUrl"] = line.replace("Download URL:", "").strip()
+                                    elif line.startswith("Record:"):
+                                        fix_data["record"] = line.replace("Record:", "").strip()
                                     elif line == "Files:":
                                         in_files = True
                                     elif in_files and line:

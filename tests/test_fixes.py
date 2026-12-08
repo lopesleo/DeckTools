@@ -256,5 +256,106 @@ class ExtractionTests(unittest.TestCase):
             self.assertEqual(fixes._get_unfix_state(7)["filesRemoved"], 1)
 
 
+class RarFixTests(unittest.TestCase):
+    """A fix downloaded as a .rar (the online-fix mirror) goes through 7z/bsdtar."""
+
+    def _fake_extractor(self, tool, archive, dest):
+        os.makedirs(os.path.join(dest, "bin"), exist_ok=True)
+        with open(os.path.join(dest, "OnlineFix64.dll"), "w") as fh:
+            fh.write("x")
+        with open(os.path.join(dest, "bin", "Launcher.exe"), "w") as fh:
+            fh.write("x")
+        return True
+
+    def test_archive_kind(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rar = os.path.join(tmp, "a")
+            with open(rar, "wb") as fh:
+                fh.write(b"Rar!\x1a\x07\x01\x00rest")
+            seven = os.path.join(tmp, "b")
+            with open(seven, "wb") as fh:
+                fh.write(b"7z\xbc\xaf\x27\x1c\x00\x04")
+            junk = os.path.join(tmp, "c")
+            with open(junk, "wb") as fh:
+                fh.write(b"<html>")
+            self.assertEqual(fixes._archive_kind(rar), "rar")
+            self.assertEqual(fixes._archive_kind(seven), "7z")
+            self.assertEqual(fixes._archive_kind(junk), "")
+
+    def test_rar_download_is_unpacked_and_logged(self):
+        with tempfile.TemporaryDirectory() as game, tempfile.TemporaryDirectory() as tmp:
+            archive = os.path.join(tmp, "fix.rar")
+            with open(archive, "wb") as fh:
+                fh.write(b"Rar!\x1a\x07\x01\x00")
+            with mock.patch.object(fixes, "_find_extractor", return_value="/usr/bin/7z"), \
+                    mock.patch.object(fixes, "_run_extractor", side_effect=self._fake_extractor):
+                fixes._extract_fix_sync(9, archive, game, "Online Fix (mirror)", "G", "https://m/x.rar")
+            self.assertTrue(os.path.exists(os.path.join(game, "OnlineFix64.dll")))
+            with open(os.path.join(game, "luatools-fix-log-9.log"), encoding="utf-8") as fh:
+                payload = fix_log.applied_payload(fh.read())
+            self.assertIn("OnlineFix64.dll", payload["files"])
+            self.assertEqual(payload["launchers"], ["bin/Launcher.exe"])
+            self.assertEqual(fixes._get_fix_download_state(9)["status"], "done")
+
+    def test_rar_without_extractor_fails_cleanly(self):
+        with tempfile.TemporaryDirectory() as game, tempfile.TemporaryDirectory() as tmp:
+            archive = os.path.join(tmp, "fix.rar")
+            with open(archive, "wb") as fh:
+                fh.write(b"Rar!\x1a\x07\x01\x00")
+            with mock.patch.object(fixes, "_find_extractor", return_value=""):
+                fixes._extract_fix_sync(10, archive, game, "Online Fix (mirror)", "G", "https://m/x.rar")
+            self.assertEqual(fixes._get_fix_download_state(10)["errorCode"], "no_extractor")
+            self.assertEqual(os.listdir(game), [])
+
+    def test_mirror_host_is_allowed(self):
+        self.assertTrue(fixes._fix_url_allowed("https://api.perondepot.xyz/all/Game%20-%20x.rar"))
+        self.assertFalse(fixes._fix_url_allowed("http://api.perondepot.xyz/all/x.rar"))
+
+
+class CatalogScreenParsingTests(unittest.TestCase):
+    UUID = "3ba1a3f3-0704-41ea-8abd-3ac1d3876908"
+
+    def test_listings(self):
+        tag = {"id": "t1", "name": "Online Fix", "slug": "online-fix", "color": "#3b82f6"}
+        parsed = fix_catalog.parse_listings({
+            "games": [
+                {"appid": "470220", "name": "UNO", "fixCount": 3, "tags": [tag],
+                 "header_image": "https://shared.akamai.steamstatic.com/a/header.jpg"},
+                {"appid": "abc", "name": "bad"},
+                {"appid": "5", "name": "Evil", "header_image": "https://evil.example/x.jpg",
+                 "tags": [{"id": "t2", "name": "X", "color": "red;background:url(x)"}]},
+            ],
+            "tags": [tag],
+        })
+        self.assertEqual([g["appid"] for g in parsed["games"]], [470220, 5])
+        self.assertEqual(parsed["games"][0]["tags"], ["t1"])
+        self.assertEqual(parsed["games"][0]["fixCount"], 3)
+        self.assertEqual(parsed["games"][1]["image"], "")
+        self.assertEqual(parsed["tags"][0]["color"], "#3b82f6")
+        self.assertEqual(fix_catalog.parse_listings(None), {"games": [], "tags": []})
+
+    def test_game_fixes_keep_manifest_only_and_flag_windows_only(self):
+        fixes_ = fix_catalog.parse_game_fixes({"fixes": [
+            {"id": self.UUID, "title": "Generic", "hasFix": True, "hasManifest": True,
+             "tags": [{"id": "t", "name": "Generic", "slug": "generic", "color": "#ec4899"}]},
+            {"id": "687ecb22-8141-48c4-90f9-234c87a49258", "title": "m", "hasFix": False, "hasManifest": True},
+            {"id": "11111111-2222-3333-4444-555555555555", "title": "DenuvOwO", "hasFix": True,
+             "tags": [{"id": "d", "name": "DenuvOwO"}]},
+            {"id": "not-a-uuid", "hasFix": True},
+            {"id": "99999999-2222-3333-4444-555555555555", "hasFix": False, "hasManifest": False},
+        ]})
+        self.assertEqual(len(fixes_), 3)
+        self.assertTrue(fixes_[0]["applicable"])
+        self.assertEqual((fixes_[1]["hasFix"], fixes_[1]["hasManifest"], fixes_[1]["applicable"]), (False, True, False))
+        self.assertEqual(fixes_[2]["category"], "denuvowo")
+        self.assertFalse(fixes_[2]["applicable"])
+
+    def test_manifest_slot_only_for_luatools(self):
+        result = asyncio.run(fix_catalog.resolve_download(1, "ryuu", "x", "manifest"))
+        self.assertEqual(result, {"errorCode": "invalid_fix"})
+        result = asyncio.run(fix_catalog.resolve_download(1, "luatools", self.UUID, "evil"))
+        self.assertEqual(result, {"errorCode": "invalid_fix"})
+
+
 if __name__ == "__main__":
     unittest.main()
