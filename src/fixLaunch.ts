@@ -6,7 +6,7 @@
  */
 import { getClearFixLaunchOptions, getFixLaunchOptions } from "./api";
 
-function setLaunchOptions(appid: number, value: string): boolean {
+export function setLaunchOptions(appid: number, value: string): boolean {
   try {
     SteamClient.Apps.SetAppLaunchOptions(appid, value);
     return true;

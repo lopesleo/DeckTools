@@ -1,20 +1,19 @@
-"""Which SLSsteam runtime is installed, and which download engine to use.
+"""Which SLSsteam runtime is installed.
 
-Two runtimes exist:
+DeckTools 1.0 needs **slsteam-moon** (``swwayps/slsteam-moon``): with the
+plugin's ``config/stplug-in/<appid>.lua`` and ``depotcache`` manifests in
+place, the Steam client itself downloads, updates and launches the game.
 
-* **enter-the-wired** (``AceSLS/SLSsteam``) — what the plugin installs today.
-  Steam only *launches* games through it; content comes from
-  DepotDownloaderMod (DDM).
-* **slsteam-moon** (``swwayps/slsteam-moon``) — injects through a wrapper at
-  ``~/.local/share/SLSsteam/path/steam`` and lets the Steam client itself
-  download a provisioned app: it reads the same ``config/stplug-in/<appid>.lua``
-  and ``depotcache/<depot>_<gid>.manifest`` files the plugin already writes.
+It is found in one of two ways:
 
-Detection is file-only (no network).  The "steam" engine is opt-in and only
-offered on slsteam-moon: whether Steam really shows **Install** for an app the
-account does not own is the open question of phase C0, to be answered on a
-real Deck.  The default stays DDM, so nothing changes for anyone who does not
-flip the setting.
+* a host Steam: moon's wrapper at ``~/.local/share/SLSsteam/path/steam`` or
+  its tag in the patched ``steam.desktop``;
+* a Flatpak Steam: a user override handing the sandbox ``LD_AUDIT`` with a
+  moon build of ``SLSsteam.so`` (see ``flatpak_runtime``).
+
+Anything else with a ``SLSsteam.so`` is the old **enter-the-wired** runtime,
+which cannot download on its own any more; the UI offers the switch.
+Detection is file-only (no network).
 """
 
 from __future__ import annotations
@@ -22,18 +21,17 @@ from __future__ import annotations
 import os
 from typing import Dict
 
-from paths import data_path, user_path
-from utils import read_text, write_text
-
-ENGINES = ("ddm", "steam")
-_ENGINE_FILE = "download_engine.txt"
+from paths import user_path
 
 MOON_WRAPPER_MARK = "slsteam-moon wrapper"
 MOON_DESKTOP_TAG = "X-SLSteamMoon-Patched=true"
 
 
-def classify_flavor(wrapper_text: str, desktop_text: str, has_sls_library: bool) -> str:
+def classify_flavor(wrapper_text: str, desktop_text: str, has_sls_library: bool,
+                    flatpak_moon: bool = False) -> str:
     """"slsteam-moon" | "enter-the-wired" | "none" from what is on disk (pure)."""
+    if flatpak_moon:
+        return "slsteam-moon"
     if MOON_WRAPPER_MARK in (wrapper_text or "") or MOON_DESKTOP_TAG in (desktop_text or ""):
         return "slsteam-moon"
     if has_sls_library:
@@ -50,76 +48,62 @@ def _read(path: str) -> str:
 
 
 def detect_slssteam_flavor() -> str:
+    import flatpak_runtime
     sls_dir = user_path(".local/share/SLSsteam")
     wrapper = _read(os.path.join(sls_dir, "path", "steam"))
     desktop = _read(user_path(".local/share/applications/steam.desktop"))
     has_lib = os.path.isfile(os.path.join(sls_dir, "SLSsteam.so"))
-    return classify_flavor(wrapper, desktop, has_lib)
-
-
-def classify_flatpak_steam(launcher_text: str, has_flatpak_data: bool) -> bool:
-    """True when Steam runs as a Flatpak (pure).
-
-    slsteam-moon injects through a host-side wrapper that a Flatpak Steam never
-    calls (Anatase's Game Mode runs ``flatpak run org.anatase.Steam`` directly),
-    so installing it there would look fine and inject nothing.
-    """
-    return "flatpak run" in (launcher_text or "") or has_flatpak_data
+    flatpak_moon = False
+    if has_lib and flatpak_runtime.audit_active():
+        flatpak_moon = flatpak_runtime.scan_library()["moon"]
+    return classify_flavor(wrapper, desktop, has_lib, flatpak_moon)
 
 
 def steam_is_flatpak() -> bool:
-    launcher = _read("/usr/bin/steam")
-    var_app = user_path(".var/app")
-    try:
-        has_data = any(name.endswith(".Steam") for name in os.listdir(var_app))
-    except OSError:
-        has_data = False
-    return classify_flatpak_steam(launcher, has_data)
-
-
-def resolve_engine(setting: str, flavor: str) -> str:
-    """The engine a download really uses: "steam" only when chosen *and* possible."""
-    return "steam" if setting == "steam" and flavor == "slsteam-moon" else "ddm"
-
-
-def get_engine_setting() -> str:
-    value = read_text(data_path(_ENGINE_FILE)).strip().lower()
-    return value if value in ENGINES else "ddm"
-
-
-def set_engine_setting(engine: str) -> Dict:
-    engine = str(engine or "").strip().lower()
-    if engine not in ENGINES:
-        return {"success": False, "error": "invalid_engine"}
-    if engine == "steam" and detect_slssteam_flavor() != "slsteam-moon":
-        return {"success": False, "error": "needs_slsteam_moon"}
-    try:
-        write_text(data_path(_ENGINE_FILE), engine)
-    except Exception as exc:
-        return {"success": False, "error": str(exc)}
-    return {"success": True, "engine": engine}
-
-
-def current_engine() -> str:
-    return resolve_engine(get_engine_setting(), detect_slssteam_flavor())
+    import flatpak_runtime
+    return flatpak_runtime.is_flatpak_steam()
 
 
 def get_runtime_info() -> Dict:
+    import flatpak_runtime
     flavor = detect_slssteam_flavor()
-    setting = get_engine_setting()
+    flatpak = flatpak_runtime.status()
+    # On a Flatpak Steam the build must also accept the Flatpak container,
+    # or the override loads it and it unloads itself straight away.
+    ready = flavor == "slsteam-moon" and (not flatpak["flatpak"] or flatpak["buildSupportsFlatpak"])
     return {
         "success": True,
         "flavor": flavor,
-        "supportsNativeDownload": flavor == "slsteam-moon",
-        "steamFlatpak": steam_is_flatpak(),
-        "engineSetting": setting,
-        "engine": resolve_engine(setting, flavor),
+        "ready": ready,
+        "steamFlatpak": flatpak["flatpak"],
+        "flatpak": flatpak,
     }
 
 
 # ---------------------------------------------------------------------------
-# Native install progress (engine "steam"): Steam's own appmanifest
+# Native install progress: Steam's own appmanifest
 # ---------------------------------------------------------------------------
+
+def get_moon_steamless(appid: int, account_id: int) -> Dict:
+    """Use the Moon kit installed by setup.sh and read the active user's options."""
+    from paths import find_steam_root
+    from proton import launch_options_for_app
+
+    appid, account_id = int(appid), int(account_id)
+    steam_root = find_steam_root()
+    if not steam_root or appid <= 0 or account_id <= 0:
+        return {"success": False}
+    moon_root = user_path(".local/share/SLSsteam")
+    ready = (
+        detect_slssteam_flavor() == "slsteam-moon"
+        and os.access(os.path.join(moon_root, "steamstub-bypass", "run-steamless.sh"), os.X_OK)
+        and os.path.isfile(os.path.join(moon_root, "steamless-bin", "Steamless.CLI.exe"))
+    )
+    config = os.path.join(steam_root, "userdata", str(account_id), "config", "localconfig.vdf")
+    if not os.path.isfile(config):
+        return {"success": False}
+    return {"success": True, "ready": ready, "launchOptions": launch_options_for_app(_read(config), appid)}
+
 
 def acf_progress(acf_text: str) -> Dict:
     """StateFlags / BytesDownloaded / BytesToDownload from an appmanifest (pure)."""
@@ -144,7 +128,7 @@ def acf_progress(acf_text: str) -> Dict:
 
 
 def native_install_progress(appid: int) -> Dict:
-    """Steam's own progress for an app it is installing (engine "steam")."""
+    """Steam's own progress for an app it is installing."""
     from steam_utils import get_steam_libraries
     for library in get_steam_libraries():
         path = os.path.join(library.get("path", ""), "steamapps", f"appmanifest_{int(appid)}.acf")

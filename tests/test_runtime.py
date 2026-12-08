@@ -18,38 +18,8 @@ class FlavorTests(unittest.TestCase):
         self.assertEqual(runtime.classify_flavor("", "", True), "enter-the-wired")
         self.assertEqual(runtime.classify_flavor("", "", False), "none")
 
-    def test_engine_only_on_moon(self):
-        self.assertEqual(runtime.resolve_engine("steam", "slsteam-moon"), "steam")
-        self.assertEqual(runtime.resolve_engine("steam", "enter-the-wired"), "ddm")
-        self.assertEqual(runtime.resolve_engine("ddm", "slsteam-moon"), "ddm")
-        self.assertEqual(runtime.resolve_engine("", "none"), "ddm")
-
-    def test_setting_roundtrip_and_gate(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(runtime, "data_path", lambda n: os.path.join(tmp, n)):
-                self.assertEqual(runtime.get_engine_setting(), "ddm")
-                with mock.patch.object(runtime, "detect_slssteam_flavor", lambda: "enter-the-wired"):
-                    self.assertEqual(runtime.set_engine_setting("steam"),
-                                     {"success": False, "error": "needs_slsteam_moon"})
-                with mock.patch.object(runtime, "detect_slssteam_flavor", lambda: "slsteam-moon"):
-                    self.assertTrue(runtime.set_engine_setting("steam")["success"])
-                    self.assertEqual(runtime.current_engine(), "steam")
-                with mock.patch.object(runtime, "detect_slssteam_flavor", lambda: "enter-the-wired"):
-                    # Runtime swapped back: the saved choice no longer applies.
-                    self.assertEqual(runtime.current_engine(), "ddm")
-                self.assertFalse(runtime.set_engine_setting("bogus")["success"])
-
-
-class FlatpakSteamTests(unittest.TestCase):
-    def test_anatase_launcher_is_flatpak(self):
-        launcher = '#!/usr/bin/bash\nexec /usr/bin/flatpak run org.anatase.Steam "$@"\n'
-        self.assertTrue(runtime.classify_flatpak_steam(launcher, False))
-
-    def test_flatpak_data_dir_is_flatpak(self):
-        self.assertTrue(runtime.classify_flatpak_steam("", True))
-
-    def test_native_launcher_is_not_flatpak(self):
-        self.assertFalse(runtime.classify_flatpak_steam("#!/bin/bash\nexec ~/.local/share/Steam/steam.sh", False))
+    def test_flatpak_override_counts_as_moon(self):
+        self.assertEqual(runtime.classify_flavor("", "", True, flatpak_moon=True), "slsteam-moon")
 
 
 class AcfProgressTests(unittest.TestCase):

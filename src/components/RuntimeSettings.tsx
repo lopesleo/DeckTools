@@ -1,26 +1,45 @@
 import { useEffect, useRef, useState } from "react";
-import { ConfirmModal, PanelSectionRow, showModal, ToggleField } from "@decky/ui";
-import { ActionButton } from "./ActionButton";
+import { ConfirmModal, Navigation, showModal } from "@decky/ui";
+import { ActionRow, Badge, Banner, InfoRow } from "./ui";
 import {
   getRuntimeInfo,
   getRuntimeMigrationStatus,
+  refreshRuntimePatterns,
   RuntimeInfo,
-  setDownloadEngine,
   startRuntimeMigration,
-  startRuntimeRevert,
 } from "../api";
 import { useT } from "../i18n";
+import { ROUTE_SETTINGS } from "../routes";
 
-const BUSY = ["queued", "downloading", "preparing", "installing", "rolling_back", "reverting"];
+const BUSY = ["queued", "downloading", "preparing", "installing", "rolling_back"];
+
+type Problem = "missing" | "wired" | "flatpakBuild" | "flatpakAudit" | null;
+
+/** What stops slsteam-moon from running in this Steam, if anything. */
+function problemOf(info: RuntimeInfo): Problem {
+  if (info.flavor === "none") return "missing";
+  if (info.flavor === "enter-the-wired") return "wired";
+  if (info.steamFlatpak && info.flatpak?.buildSupportsFlatpak === false) return "flatpakBuild";
+  if (info.steamFlatpak && !info.flatpak?.auditSet) return "flatpakAudit";
+  return null;
+}
 
 /**
- * The installed SLSsteam runtime, the opt-in switch to slsteam-moon (and back),
- * and on slsteam-moon the Steam download engine.
+ * State of the SLSsteam runtime. `compact` is the banner at the top of the
+ * game list: it only shows up when something needs fixing and points to the
+ * settings. The full version lives in the settings and carries the actions.
  */
-export function RuntimeSettings({ toast }: { toast: (title: string, body: string) => void }) {
+export function RuntimeSettings({
+  toast,
+  compact = false,
+}: {
+  toast: (title: string, body: string) => void;
+  compact?: boolean;
+}) {
   const t = useT();
   const [info, setInfo] = useState<RuntimeInfo | null>(null);
   const [migration, setMigration] = useState<any>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const poll = useRef<any>(null);
 
   const refresh = async () => {
@@ -39,18 +58,25 @@ export function RuntimeSettings({ toast }: { toast: (title: string, body: string
       if (status && !BUSY.includes(status)) {
         clearInterval(poll.current);
         poll.current = null;
-        if (status === "done" || status === "reverted") toast(t(`migration_${status}`), t("migrationRestart"));
-        else if (status === "failed") toast(t("toastError"), t("migrationFailed", m.state.error || ""));
+        if (status === "done") {
+          toast(t("migration_done"), m.state.flatpak ? t("runtimeReenter") : t("migrationRestart"));
+        } else if (status === "failed") {
+          toast(t("toastError"), t("migrationFailed", m.state.error || ""));
+        }
       }
     }, 1500);
   };
 
   useEffect(() => {
-    refresh().then((m) => { if (BUSY.includes(m?.state?.status)) watch(); });
-    return () => { if (poll.current) clearInterval(poll.current); };
+    refresh().then((m) => {
+      if (BUSY.includes(m?.state?.status)) watch();
+    });
+    return () => {
+      if (poll.current) clearInterval(poll.current);
+    };
   }, []);
 
-  const confirm = (title: string, body: string, action: () => Promise<any>) =>
+  const migrate = (title: string, body: string) =>
     showModal(
       <ConfirmModal
         strTitle={title}
@@ -58,65 +84,95 @@ export function RuntimeSettings({ toast }: { toast: (title: string, body: string
         strOKButtonText={t("migrationConfirm")}
         strCancelButtonText={t("cancel")}
         onOK={async () => {
-          const r = await action();
-          if (r?.success) watch();
-          else toast(t("toastError"), t("migrationFailed", r?.error || ""));
+          const r = await startRuntimeMigration();
+          if (r?.success) {
+            setMigration((m: any) => ({ ...m, state: { status: "queued" } }));
+            watch();
+          } else {
+            toast(t("toastError"), t("migrationFailed", r?.error || ""));
+          }
         }}
       />,
     );
 
+  const doRefreshPatterns = async () => {
+    setRefreshing(true);
+    const r = await refreshRuntimePatterns();
+    setRefreshing(false);
+    if (r?.success) toast(t("patternsRefreshed"), t("migrationRestart"));
+    else toast(t("toastError"), t("patternsRefreshFailed"));
+  };
+
   if (!info) return null;
   const status = migration?.state?.status;
   const busy = BUSY.includes(status);
+  const problem = problemOf(info);
+  const appId = info.flatpak?.appId || "Steam";
+
+  if (busy) {
+    return <Banner tone="accent" title={t(`migration_${status}`)}>{t("runtimeBusyBody")}</Banner>;
+  }
+
+  const openSettings = { label: t("runtimeOpenSettings"), onClick: () => Navigation.Navigate(ROUTE_SETTINGS) };
+  const banners: Record<Exclude<Problem, null>, JSX.Element> = {
+    missing: (
+      <Banner
+        tone="danger"
+        title={t("runtimeMissing")}
+        action={compact ? openSettings : { label: t("installMoon"), onClick: () => migrate(t("installMoon"), t("installMoonWarning")) }}
+      >
+        {t("runtimeMissingBody")}
+      </Banner>
+    ),
+    wired: (
+      <Banner
+        tone="warn"
+        title={t("runtimeNeedsMoon")}
+        action={compact ? openSettings : { label: t("migrateToMoon"), onClick: () => migrate(t("migrateToMoon"), t("migrateToMoonWarning")) }}
+      >
+        {t("runtimeNeedsMoonBody")}
+      </Banner>
+    ),
+    flatpakAudit: (
+      <Banner
+        tone="warn"
+        title={t("runtimeFlatpakAudit")}
+        action={compact ? openSettings : { label: t("runtimeFlatpakSetUp"), onClick: () => migrate(t("runtimeFlatpakSetUp"), t("installMoonWarning")) }}
+      >
+        {t("runtimeFlatpakAuditBody", appId)}
+      </Banner>
+    ),
+    flatpakBuild: (
+      <Banner tone="warn" title={t("runtimeFlatpakBuild")}>
+        {t("runtimeFlatpakBuildBody")}
+      </Banner>
+    ),
+  };
+
+  if (compact) return problem ? banners[problem] : null;
+
   return (
     <>
-      <PanelSectionRow>
-        <div style={{ fontSize: "12px", color: "#8b929a" }}>
-          {t("runtimeFlavor", t(`runtime_${info.flavor.split("-").join("_")}`))}
-          {migration?.tag ? ` (${migration.tag})` : ""}
-        </div>
-      </PanelSectionRow>
-      {busy && (
-        <PanelSectionRow>
-          <div style={{ fontSize: "12px", color: "#dcdedf" }}>{t(`migration_${status}`)}</div>
-        </PanelSectionRow>
-      )}
-      {info.steamFlatpak && info.flavor !== "slsteam-moon" && (
-        <PanelSectionRow>
-          <div style={{ fontSize: "12px", color: "#8b929a" }}>{t("moonFlatpakUnsupported")}</div>
-        </PanelSectionRow>
-      )}
-      {info.flavor === "enter-the-wired" && !info.steamFlatpak && !busy && (
-        <ActionButton
-          label={t("migrateToMoon")}
-          onClick={() => confirm(t("migrateToMoon"), t("migrateToMoonWarning"), startRuntimeMigration)}
+      <InfoRow
+        label="Runtime"
+        description={problem ? undefined : info.steamFlatpak ? t("runtimeReadyFlatpak", appId) : t("runtimeReady")}
+      >
+        <span style={{ display: "inline-flex", gap: "6px", flexWrap: "wrap", justifyContent: "flex-end" }}>
+          <Badge tone={problem ? "warn" : "ok"}>{t(`runtime_${info.flavor.split("-").join("_")}`)}</Badge>
+          {migration?.tag && <Badge>{migration.tag}</Badge>}
+          {info.steamFlatpak && <Badge tone="accent">Flatpak</Badge>}
+        </span>
+      </InfoRow>
+      {problem && banners[problem]}
+      {status === "done" && migration?.state?.flatpak && <Banner tone="warn" title={t("runtimeReenter")} />}
+      {info.steamFlatpak && info.flavor === "slsteam-moon" && (
+        <ActionRow
+          label={t("refreshPatterns")}
+          description={t("refreshPatternsDesc")}
+          button={refreshing ? t("patternsRefreshing") : t("run")}
+          onClick={doRefreshPatterns}
+          disabled={refreshing}
         />
-      )}
-      {info.flavor === "none" && !info.steamFlatpak && !busy && (
-        <ActionButton
-          label={t("installMoon")}
-          onClick={() => confirm(t("installMoon"), t("installMoonWarning"), startRuntimeMigration)}
-        />
-      )}
-      {info.flavor === "slsteam-moon" && migration?.migrated && !busy && (
-        <ActionButton
-          label={t("revertRuntime")}
-          onClick={() => confirm(t("revertRuntime"), t("revertRuntimeWarning"), startRuntimeRevert)}
-        />
-      )}
-      {info.supportsNativeDownload && (
-        <PanelSectionRow>
-          <ToggleField
-            label={t("nativeEngine")}
-            description={t("nativeEngineDesc")}
-            checked={info.engineSetting === "steam"}
-            onChange={async (on: boolean) => {
-              const r = await setDownloadEngine(on ? "steam" : "ddm");
-              if (!r?.success) toast(t("toastError"), r?.error || "");
-              refresh();
-            }}
-          />
-        </PanelSectionRow>
       )}
     </>
   );

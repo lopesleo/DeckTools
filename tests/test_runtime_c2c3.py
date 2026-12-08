@@ -109,14 +109,6 @@ class InjectionTests(unittest.TestCase):
         content = f"#!/bin/sh\nexport LD_AUDIT={os.path.join(sls, 'SLSsteam.so')}\nexec steam\n"
         self.assertEqual(paths._strip_injection(content, sls), "#!/bin/sh\nexec steam\n")
 
-    def test_no_double_injection_on_moon(self):
-        with mock.patch.object(paths, "check_slssteam_installed", lambda: True), \
-                mock.patch("runtime.detect_slssteam_flavor", lambda: "slsteam-moon"), \
-                mock.patch.object(paths, "_patch_usr_bin_steam") as patch:
-            r = paths.verify_slssteam_injected()
-        self.assertTrue(r["already_ok"])
-        patch.assert_not_called()
-
 
 if __name__ == "__main__":
     unittest.main()

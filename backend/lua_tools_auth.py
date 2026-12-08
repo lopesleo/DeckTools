@@ -57,7 +57,9 @@ def normalize_code(value: str) -> Optional[str]:
 
 
 def redeem_error(status: Optional[int]) -> str:
-    if status in (400, 404, 410):
+    if status == 410:
+        return "expired_code"
+    if status in (400, 404):
         return "invalid_code"
     if status == 429:
         return "rate_limited"

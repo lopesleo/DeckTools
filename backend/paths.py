@@ -156,6 +156,8 @@ def settings_dir() -> str:
 _STEAM_PATHS = [
     user_path(".local/share/Steam"),
     user_path(".steam/steam"),
+    # Flathub's Steam keeps its data inside the app's sandbox home.
+    user_path(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
     os.path.expanduser("~/.steam/steam"),
     os.path.expanduser("~/.local/share/Steam"),
     "/opt/steam/steam",
@@ -213,6 +215,10 @@ def find_slssteam_root() -> str:
 def get_slssteam_config_dir() -> str:
     # SLSsteam reads its config from the desktop user's home, since Steam runs
     # as that user. Root's copy is only honoured if it is the one that exists.
+    # Flathub's Steam has its own XDG_CONFIG_HOME inside the app's folder.
+    flathub = user_path(".var/app/com.valvesoftware.Steam/config/SLSsteam")
+    if os.path.isdir(flathub):
+        return flathub
     user_dir = user_path(".config/SLSsteam")
     root_dir = os.path.expanduser("~/.config/SLSsteam")
     if not os.path.isdir(user_dir) and os.path.isdir(root_dir):
@@ -229,40 +235,6 @@ def check_slssteam_installed() -> bool:
         if os.path.isfile(os.path.join(path, "SLSsteam.so")):
             return True
     return False
-
-
-# ---------------------------------------------------------------------------
-# ACCELA paths
-# ---------------------------------------------------------------------------
-
-_ACCELA_CANDIDATES = [
-    user_path(".local/share/ACCELA"),
-    user_path("accela"),
-    os.path.expanduser("~/.local/share/ACCELA"),
-    os.path.expanduser("~/accela"),
-]
-
-
-def find_accela_root() -> Optional[str]:
-    for path in _ACCELA_CANDIDATES:
-        if os.path.isdir(path):
-            return path
-    return None
-
-
-def check_accela_installed() -> bool:
-    return find_accela_root() is not None
-
-
-def get_accela_run_script() -> Optional[str]:
-    accela_dir = find_accela_root()
-    if not accela_dir:
-        return None
-    for name in ("launch_debug.sh", "run.sh"):
-        script = os.path.join(accela_dir, name)
-        if os.path.isfile(script):
-            return script
-    return None
 
 
 # ---------------------------------------------------------------------------
@@ -315,105 +287,16 @@ def get_steam_appcache_stats_dir() -> Optional[str]:
 
 
 # ---------------------------------------------------------------------------
-# SLSsteam injection verification
+# Legacy injection cleanup
 # ---------------------------------------------------------------------------
 #
-# On SteamOS/Steam Deck, the correct injection target is /usr/bin/steam
-# (on the read-only rootfs — never overwritten by Steam updates).
-# We add LD_AUDIT before the final `exec` line in that file.
-# Requires steamos-readonly disable/enable around the write.
-#
-# steam.sh (~/.local/share/Steam/steam.sh) is overwritten by Steam client
-# updates and is NOT a reliable injection target on SteamOS.
-#
-# DO NOT use:
-#   - ~/.config/environment.d/ (applies to ALL user services — causes boot freeze)
-#   - LD_PRELOAD (Steam bootstrap strips it before re-exec)
+# Before 1.0 the plugin injected the enter-the-wired SLSsteam by adding an
+# LD_AUDIT line to /usr/bin/steam or steam.sh.  slsteam-moon injects through
+# its own wrapper (or a Flatpak override), and a second auditor aborts Steam,
+# so that line only ever gets removed now.
 
 
 _USR_BIN_STEAM = "/usr/bin/steam"
-
-
-def _check_process_injected() -> bool:
-    """Return True if SLSsteam.so is actually mapped into any running process."""
-    try:
-        import glob as _glob
-        for maps_path in _glob.glob("/proc/*/maps"):
-            try:
-                with open(maps_path, "r", errors="replace") as _f:
-                    if "SLSsteam.so" in _f.read():
-                        return True
-            except Exception:
-                continue
-    except Exception:
-        pass
-    return False
-
-
-def _ld_audit_line(sls_dir: str) -> str:
-    lib_inject = os.path.join(sls_dir, "library-inject.so")
-    sls_so = os.path.join(sls_dir, "SLSsteam.so")
-    if os.path.isfile(lib_inject):
-        return f"export LD_AUDIT={lib_inject}:{sls_so}"
-    return f"export LD_AUDIT={sls_so}"
-
-
-def _is_patched(content: str, sls_dir: str) -> bool:
-    sls_so = os.path.join(sls_dir, "SLSsteam.so")
-    return "export LD_AUDIT=" in content and sls_so in content
-
-
-def _patch_usr_bin_steam(sls_dir: str) -> dict:
-    """Patch /usr/bin/steam by inserting LD_AUDIT before the final exec line."""
-    import subprocess
-    target = _USR_BIN_STEAM
-    try:
-        with open(target, "r", encoding="utf-8") as f:
-            content = f.read()
-    except Exception as exc:
-        return {"patched": False, "already_ok": False, "error": f"read {target}: {exc}"}
-
-    if _is_patched(content, sls_dir):
-        return {"patched": False, "already_ok": True, "method": "usr_bin_steam", "error": None}
-
-    ld_audit = _ld_audit_line(sls_dir)
-    lines = content.splitlines(keepends=True)
-
-    # Find last exec line
-    exec_idx = None
-    for i in range(len(lines) - 1, -1, -1):
-        if lines[i].lstrip().startswith("exec "):
-            exec_idx = i
-            break
-
-    if exec_idx is None:
-        return {"patched": False, "already_ok": False, "error": "exec line not found in /usr/bin/steam"}
-
-    lines.insert(exec_idx, ld_audit + "\n")
-    new_content = "".join(lines)
-
-    try:
-        subprocess.run(["steamos-readonly", "disable"], check=True, capture_output=True)
-    except Exception:
-        pass  # may already be disabled or not available
-
-    try:
-        tmp = target + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(new_content)
-        # Keep the executable bit: a fresh file is 0644 and Steam would not start.
-        os.chmod(tmp, os.stat(target).st_mode)
-        os.replace(tmp, target)
-        result = {"patched": True, "already_ok": False, "method": "usr_bin_steam", "error": None}
-    except Exception as exc:
-        result = {"patched": False, "already_ok": False, "error": f"write {target}: {exc}"}
-
-    try:
-        subprocess.run(["steamos-readonly", "enable"], check=True, capture_output=True)
-    except Exception:
-        pass
-
-    return result
 
 
 def _strip_injection(content: str, sls_dir: str) -> str:
@@ -462,108 +345,14 @@ def remove_slssteam_injection() -> dict:
     return {"success": not errors, "cleaned": cleaned, "errors": errors}
 
 
-def verify_slssteam_injected() -> dict:
-    if not check_slssteam_installed():
-        return {"patched": False, "already_ok": False, "error": "SLSsteam not installed"}
-
-    # slsteam-moon injects through its own wrapper; adding our LD_AUDIT line
-    # on top would load SLSsteam twice, which aborts Steam.
-    try:
-        from runtime import detect_slssteam_flavor
-        if detect_slssteam_flavor() == "slsteam-moon":
-            return {"patched": False, "already_ok": True, "method": "slsteam-moon wrapper", "error": None}
-    except Exception:
-        pass
-
-    # 1. Best check: SLSsteam.so actually loaded in a running process
-    if _check_process_injected():
-        return {"patched": False, "already_ok": True, "method": "active", "error": None}
-
-    sls_dir = find_slssteam_root()
-
-    # 2. Primary: patch /usr/bin/steam (survives Steam updates on SteamOS)
-    if os.path.isfile(_USR_BIN_STEAM):
-        try:
-            with open(_USR_BIN_STEAM, "r", encoding="utf-8") as f:
-                content = f.read()
-            if _is_patched(content, sls_dir):
-                return {"patched": False, "already_ok": True, "method": "usr_bin_steam", "error": None}
-        except Exception:
-            pass
-        return _patch_usr_bin_steam(sls_dir)
-
-    # 3. Fallback: patch steam.sh (desktop Linux)
-    steam_sh = None
-    for candidate in _STEAM_PATHS:
-        path = os.path.join(candidate, "steam.sh")
-        if os.path.isfile(path):
-            steam_sh = path
-            break
-
-    if not steam_sh:
-        return {"patched": False, "already_ok": False, "error": "steam.sh not found"}
-
-    try:
-        with open(steam_sh, "r", encoding="utf-8") as f:
-            content = f.read()
-    except Exception as exc:
-        return {"patched": False, "already_ok": False, "error": f"read failed: {exc}"}
-
-    if _is_patched(content, sls_dir):
-        return {"patched": False, "already_ok": True, "method": "steam.sh_ld_audit", "error": None}
-
-    try:
-        ld_audit = _ld_audit_line(sls_dir)
-        lines = content.splitlines(keepends=True)
-        sls_so = os.path.join(sls_dir, "SLSsteam.so")
-
-        # Drop stale SLSsteam LD_AUDIT lines before re-inserting.
-        lines = [
-            l for l in lines
-            if not ("LD_AUDIT=" in l and sls_so in l)
-        ]
-
-        # Prefer insertion right before the real Steam client launch.
-        insert_idx = None
-        for i, line in enumerate(lines):
-            if '"$STEAMROOT/$STEAMEXEPATH" "$@"' in line:
-                insert_idx = i
-                break
-
-        # Fallback for unexpected script variants: before last non-steamcmd exec.
-        if insert_idx is None:
-            for i in range(len(lines) - 1, -1, -1):
-                stripped = lines[i].lstrip()
-                if stripped.startswith("exec ") and "steamcmd.sh" not in stripped:
-                    insert_idx = i
-                    break
-
-        if insert_idx is None:
-            insert_idx = len(lines)
-
-        lines.insert(insert_idx, ld_audit + "\n")
-        tmp = steam_sh + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write("".join(lines))
-        os.chmod(tmp, os.stat(steam_sh).st_mode)
-        os.replace(tmp, steam_sh)
-        return {"patched": True, "already_ok": False, "method": "steam.sh_ld_audit", "error": None}
-    except Exception as exc:
-        return {"patched": False, "already_ok": False, "error": f"write failed: {exc}"}
-
-
 def get_platform_summary() -> dict:
     summary = {
         "steam_root": find_steam_root(),
         "slssteam_installed": check_slssteam_installed(),
         "slssteam_root": find_slssteam_root(),
-        "accela_installed": check_accela_installed(),
-        "accela_dir": find_accela_root(),
         "slscheevo_installed": find_slscheevo_binary() is not None,
         "slscheevo_login_ready": get_slscheevo_login_token_path() is not None,
     }
-    if summary["slssteam_installed"]:
-        summary["slssteam_injection"] = verify_slssteam_injected()
     try:
         from runtime import detect_slssteam_flavor
         summary["slssteam_flavor"] = detect_slssteam_flavor()

@@ -29,6 +29,7 @@ import { signInToLuaTools } from "../components/LuaToolsAccount";
 import { ROUTE_DOWNLOADS, ROUTE_GAME_FIXES } from "../routes";
 import { useT } from "../i18n";
 import { catalogFixLabel, watchRevert } from "../fixUi";
+import { ScrollPage } from "../components/ui";
 
 const PAGE_SIZE = 24;
 
@@ -58,6 +59,61 @@ function TagChip({ tag }: { tag: FixTag }) {
     >
       {tag.name}
     </span>
+  );
+}
+
+/**
+ * One game in the catalog grid. The colors are set here, not left to
+ * DialogButton: its default is a light fill that turned the cards white with
+ * unreadable grey text. Focus gets its own ring so it stays obvious.
+ */
+function CatalogCard({ game, added, tags, onOpen, t }: {
+  game: FixListingGame;
+  added: boolean;
+  tags: FixTag[];
+  onOpen: () => void;
+  t: T;
+}) {
+  const [focused, setFocused] = useState(false);
+  return (
+    <DialogButton
+      onClick={onOpen}
+      onGamepadFocus={() => setFocused(true)}
+      onGamepadBlur={() => setFocused(false)}
+      style={{
+        padding: 0,
+        minWidth: 0,
+        overflow: "hidden",
+        textAlign: "left",
+        display: "block",
+        background: focused ? "#2a3644" : "#1b222c",
+        color: "#dcdedf",
+        borderRadius: "6px",
+        boxShadow: focused ? "0 0 0 2px #dcdedf" : "none",
+        transform: focused ? "scale(1.02)" : "none",
+        transition: "transform 120ms ease, background 120ms ease",
+      }}
+    >
+      <div style={{ position: "relative", width: "100%", aspectRatio: "460 / 215", background: "#23262e" }}>
+        {game.image && (
+          <img
+            src={game.image}
+            loading="lazy"
+            style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+          />
+        )}
+      </div>
+      <div style={{ padding: "6px 8px 8px" }}>
+        <div style={{ fontSize: "13px", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          {game.name}
+        </div>
+        <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", marginTop: "4px", alignItems: "center" }}>
+          <span style={{ fontSize: "11px", color: "#8b929a" }}>{t("fixCatalogFixCount", game.fixCount)}</span>
+          {added && <span style={{ fontSize: "11px", color: "#5ba32b" }}>· {t("fixCatalogAdded")}</span>}
+          {tags.map((tag) => <TagChip key={tag.id} tag={tag} />)}
+        </div>
+      </div>
+    </DialogButton>
   );
 }
 
@@ -300,7 +356,7 @@ export function FixCatalog() {
   const open = (game: FixListingGame) => showModal(<FixDetailModal game={game} t={t} />);
 
   return (
-    <div style={{ paddingTop: "40px", paddingBottom: "24px" }}>
+    <ScrollPage>
       <PanelSection title={t("fixCatalogTitle")}>
         <PanelSectionRow>
           <TextField
@@ -355,28 +411,14 @@ export function FixCatalog() {
         }}
       >
         {shown.map((game) => (
-          <DialogButton
+          <CatalogCard
             key={game.appid}
-            onClick={() => open(game)}
-            style={{ padding: 0, minWidth: 0, overflow: "hidden", textAlign: "left" }}
-          >
-            {game.image ? (
-              <img src={game.image} loading="lazy" style={{ width: "100%", aspectRatio: "460 / 215", objectFit: "cover", display: "block" }} />
-            ) : (
-              <div style={{ width: "100%", aspectRatio: "460 / 215", background: "#23262e" }} />
-            )}
-            <div style={{ padding: "6px 8px" }}>
-              <div style={{ fontSize: "13px", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {game.name}
-              </div>
-              <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", marginTop: "4px", alignItems: "center" }}>
-                <span style={{ fontSize: "11px", opacity: 0.7 }}>{t("fixCatalogFixCount", game.fixCount)}</span>
-                {added.has(game.appid) && <span style={{ fontSize: "11px", color: "#5ba32b" }}>· {t("fixCatalogAdded")}</span>}
-                {game.tags.slice(0, 2).map((id) => tagById.get(id)).filter(Boolean)
-                  .map((tag) => <TagChip key={tag!.id} tag={tag!} />)}
-              </div>
-            </div>
-          </DialogButton>
+            game={game}
+            added={added.has(game.appid)}
+            tags={game.tags.slice(0, 2).map((id) => tagById.get(id)).filter(Boolean) as FixTag[]}
+            onOpen={() => open(game)}
+            t={t}
+          />
         ))}
       </Focusable>
 
@@ -387,6 +429,6 @@ export function FixCatalog() {
           <DialogButton style={{ width: "auto" }} disabled={page >= pages - 1} onClick={() => setPage(page + 1)}>›</DialogButton>
         </Focusable>
       )}
-    </div>
+    </ScrollPage>
   );
 }

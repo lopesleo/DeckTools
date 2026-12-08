@@ -38,23 +38,42 @@ ACHIEVEMENT_STATE: Dict[int, Dict[str, Any]] = {}
 
 SLSCHEEVO_DOWNLOAD_STATE: Dict[str, Any] = {"status": "idle"}
 
+# Exit codes as SLScheevo defines them (EXIT_* constants in SLScheevo.py).
 _EXIT_CODES = {
     0: "Success",
     1: "General error",
-    2: "Invalid arguments",
-    3: "Login failed",
-    4: "Steam Guard required",
-    5: "Rate limited",
-    6: "App not found",
-    7: "No achievements for this app",
-    8: "Network error",
-    9: "File write error",
-    10: "Token expired",
-    11: "Account locked",
-    12: "Invalid app ID",
-    13: "Service unavailable",
-    14: "Unknown error",
+    2: "Steam login failed",
+    3: "No account ID",
+    4: "No app IDs",
+    5: "Input required (log in first)",
+    6: "No achievement schema found",
+    7: "File error",
+    8: "Steam not found",
+    9: "Saved login token error",
+    10: "Nothing to do",
+    11: "Not supported",
+    12: "Could not read the machine ID",
+    13: "No account selected (log in first)",
+    14: "Could not parse the account ID",
 }
+
+
+def slscheevo_env() -> Dict[str, str]:
+    """Environment for running SLScheevo as the desktop user from root."""
+    env = os.environ.copy()
+    for var in ("LD_LIBRARY_PATH", "LD_PRELOAD", "STEAM_RUNTIME"):
+        env.pop(var, None)
+    # Decky runs as root: SLScheevo needs the user's HOME to find Steam.
+    env["HOME"] = user_home()
+    env["USER"] = user_name()
+    env["TERM"] = "xterm"
+    return env
+
+
+def slscheevo_command(binary: str, appid: int, silent: bool = True) -> list:
+    """Run as the user: the saved login is encrypted with the user name."""
+    cmd = ["runuser", "-u", user_name(), "--", binary, "--appid", str(appid)]
+    return cmd + ["--silent"] if silent else cmd
 
 
 # ---------------------------------------------------------------------------
@@ -167,19 +186,8 @@ async def _run_slscheevo(appid: int) -> None:
             except Exception as exc:
                 logger.warning(f"DeckTools: Failed to download template: {exc}")
 
-        clean_env = os.environ.copy()
-        clean_env.pop("LD_LIBRARY_PATH", None)
-        clean_env.pop("LD_PRELOAD", None)
-        clean_env.pop("STEAM_RUNTIME", None)
-        # Decky runs as root — SLScheevo needs HOME pointing to deck's home
-        # so it can find Steam at ~/.local/share/Steam
-        clean_env["HOME"] = user_home()
-        clean_env["USER"] = user_name()
-        clean_env["TERM"] = "xterm"
-
-        # Run as deck user so SLScheevo can decrypt login tokens
-        # (tokens are encrypted per-UID; Decky runs as root but tokens were saved as deck)
-        cmd = ["runuser", "-u", user_name(), "--", binary, "--appid", str(appid), "--silent"]
+        clean_env = slscheevo_env()
+        cmd = slscheevo_command(binary, appid)
         logger.info(f"DeckTools: Running SLScheevo: {' '.join(cmd)}")
 
         ACHIEVEMENT_STATE[appid] = {

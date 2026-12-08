@@ -78,6 +78,9 @@ Estas são as que quebram o plugin silenciosamente se ignoradas:
 - **Retorno padronizado**: `{"success": bool, ...}` e, em falha, `{"success": false, "error": "..."}`.
 - **Tratamento de erro é defensivo**: helpers de leitura retornam valor vazio em vez de levantar exceção; funções expostas capturam `Exception` e devolvem `error` no JSON. Um plugin que levanta exceção derruba a UI do Game Mode.
 - **Logging** via `decky.logger`, com prefixo `DeckTools: ` na mensagem.
+- **Página em tela cheia rola dentro de `ScrollPage`** (`src/components/ui.tsx`), nunca num `<div>` solto que cresce além da tela. Senão o Steam rola a raiz da UI inteira (barra de cima e legenda de botões saem do lugar), e o último item fica escondido atrás da legenda. `ScrollPage` começa 40px abaixo do topo, termina acima da legenda (`calc(100% - 84px)`) e usa `overflow: clip` por fora. Páginas com `Tabs`/`SidebarNavigation` usam o mesmo invólucro externo com `overflow: "clip"` (veja `GameDetail.tsx` e `Settings.tsx`).
+- **Linha só de informação não recebe foco**: use `InfoRow` (`focusable={false}`). Um `Field` focável sem destaque visível perde o cursor e faz LB/RB arrastar a tela inteira.
+- **Botão/cartão customizado define as próprias cores** (fundo, texto e destaque de foco via `onGamepadFocus`/`onGamepadBlur`). O fundo padrão do `DialogButton` é claro e deixa texto cinza ilegível.
 
 ## Git e release
 

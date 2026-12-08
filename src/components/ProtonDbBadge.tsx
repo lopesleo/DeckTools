@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { PanelSectionRow } from "@decky/ui";
 import { getProtondbStatus } from "../api";
 import { useT } from "../i18n";
 
@@ -13,7 +12,7 @@ const TIER_COLORS: Record<string, string> = {
   pending: "#8b929a",
 };
 
-/** The game's ProtonDB tier, or a "no reports" note. */
+/** The game's ProtonDB tier as a badge; nothing when there are no reports. */
 export function ProtonDbBadge({ appid }: { appid: number }) {
   const t = useT();
   const [tier, setTier] = useState<string | null>(null);
@@ -26,20 +25,25 @@ export function ProtonDbBadge({ appid }: { appid: number }) {
     return () => { alive = false; };
   }, [appid]);
 
-  if (tier === null) return null;
+  if (!tier) return null;
   return (
-    <PanelSectionRow>
-      <div style={{ fontSize: "12px", color: "#8b929a" }}>
-        ProtonDB:{" "}
-        {tier ? (
-          <span style={{
-            color: "#0e141b", background: TIER_COLORS[tier] || "#8b929a",
-            borderRadius: "3px", padding: "1px 6px", fontWeight: 600,
-          }}>
-            {t(`protondb_${tier}`)}
-          </span>
-        ) : t("protondbNoReports")}
-      </div>
-    </PanelSectionRow>
+    <span
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "4px",
+        fontSize: "10px",
+        fontWeight: 700,
+        letterSpacing: "0.4px",
+        textTransform: "uppercase",
+        color: "#0e141b",
+        background: TIER_COLORS[tier] || "#8b929a",
+        borderRadius: "4px",
+        padding: "1px 6px",
+        lineHeight: "18px",
+      }}
+    >
+      ProtonDB · {t(`protondb_${tier}`)}
+    </span>
   );
 }

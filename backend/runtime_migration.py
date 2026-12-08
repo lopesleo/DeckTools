@@ -1,19 +1,21 @@
-"""Switch the SLSsteam runtime to slsteam-moon and back (phase C2).
+"""Install slsteam-moon, or switch an enter-the-wired install to it.
 
-Opt-in from Settings, behind a confirmation.  Everything risky is done by
-slsteam-moon's own ``setup.sh`` (wrapper, desktop entries, the SteamOS
-``steam-launcher`` PATH drop-in for Game Mode, its uninstaller); this module
-only prepares, verifies and rolls back:
+DeckTools needs slsteam-moon.  The release is downloaded and checked against
+its ``.sha256``, ``~/.local/share/SLSsteam`` and ``config.yaml`` are backed
+up, the old LD_AUDIT line in ``/usr/bin/steam``/``steam.sh`` is removed (two
+auditors abort Steam; the files are saved first), and then:
 
-1. download the latest release and check it against its ``.sha256``;
-2. back up ``~/.local/share/SLSsteam`` and ``config.yaml``;
-3. remove our LD_AUDIT line (two auditors abort Steam);
-4. run ``setup.sh install`` as the desktop user, without sudo;
-5. put the user's ``config.yaml`` back and confirm the runtime is detected;
-   anything failing from step 3 on rolls back automatically.
+* **host Steam** — moon's own ``setup.sh install`` runs as the desktop user,
+  without sudo (wrapper, desktop entries, SteamOS Game Mode drop-in);
+* **Flatpak Steam** — the release's ``bin/`` is copied into
+  ``~/.local/share/SLSsteam``, the Flatpak override gets ``LD_AUDIT`` and
+  ``pattern-refresh`` runs (``flatpak_runtime``).  A build that accepts the
+  Flatpak container is never replaced by one that does not.
 
-Reverting runs ``setup.sh uninstall``, restores the backup and re-applies
-our injection.  Steam must be restarted after either direction.
+The user's ``config.yaml`` is put back and the runtime must be detected
+afterwards; anything failing after the first change rolls everything back.
+A host Steam needs a Steam restart; a Flatpak one needs Game Mode to be left
+and entered again, so the sandbox starts with the new override.
 """
 
 from __future__ import annotations
@@ -235,7 +237,7 @@ async def _download(assets: Dict[str, str], dest: str) -> None:
 
 async def _migrate() -> None:
     from paths import remove_slssteam_injection
-    from runtime import detect_slssteam_flavor
+    from runtime import detect_slssteam_flavor, steam_is_flatpak
     loop = asyncio.get_running_loop()
     state: Dict[str, Any] = {"migrated": False}
     touched = False
@@ -257,20 +259,28 @@ async def _migrate() -> None:
         await loop.run_in_executor(None, _backup, state)
 
         _set(status="installing")
+        await loop.run_in_executor(None, _save_launch_files, state)
         touched = True
         removed = await loop.run_in_executor(None, remove_slssteam_injection)
         if not removed.get("success"):
             raise RuntimeError("could_not_remove_injection")
-        code = await loop.run_in_executor(None, _run_setup, work, "install")
-        if code != 0:
-            raise RuntimeError(f"setup_failed:{code}")
+        flatpak = steam_is_flatpak()
+        build = {"flatpak": True}
+        if flatpak:
+            build = await loop.run_in_executor(None, _install_flatpak, work, state)
+        else:
+            code = await loop.run_in_executor(None, _run_setup, work, "install")
+            if code != 0:
+                raise RuntimeError(f"setup_failed:{code}")
         await loop.run_in_executor(None, _restore_config, state)
         if detect_slssteam_flavor() != "slsteam-moon":
             raise RuntimeError("not_detected_after_install")
 
         state.update({"migrated": True, "at": time.time(), "workDir": work})
         await loop.run_in_executor(None, _save_state, state)
-        _set(status="done", tag=assets["tag"])
+        # Flatpak: the sandbox only picks the override up on a fresh start.
+        _set(status="done", tag=assets["tag"], flatpak=flatpak,
+             buildSupportsFlatpak=bool(build.get("flatpak")))
     except Exception as exc:
         logger.warning(f"DeckTools: runtime migration failed: {exc}")
         if touched:
@@ -284,49 +294,87 @@ async def _migrate() -> None:
         _set(status="failed", error=str(exc))
 
 
+def _save_launch_files(state: Dict[str, Any]) -> None:
+    """Keep the launch scripts that carry our old LD_AUDIT line, verbatim."""
+    from paths import _STEAM_PATHS, _USR_BIN_STEAM
+    saved = {}
+    for target in [_USR_BIN_STEAM] + [os.path.join(c, "steam.sh") for c in _STEAM_PATHS]:
+        try:
+            with open(target, "r", encoding="utf-8") as fh:
+                content = fh.read()
+        except OSError:
+            continue
+        if "LD_AUDIT=" in content and "SLSsteam.so" in content:
+            saved[target] = content
+    state["launchFiles"] = saved
+
+
+def _restore_launch_files(state: Dict[str, Any]) -> None:
+    from paths import _USR_BIN_STEAM
+    for target, content in (state.get("launchFiles") or {}).items():
+        readonly = target == _USR_BIN_STEAM
+        if readonly:
+            subprocess.run(["steamos-readonly", "disable"], capture_output=True)
+        try:
+            mode = os.stat(target).st_mode if os.path.exists(target) else 0o755
+            with open(target + ".tmp", "w", encoding="utf-8") as fh:
+                fh.write(content)
+            os.chmod(target + ".tmp", mode)
+            os.replace(target + ".tmp", target)
+        except OSError as exc:
+            logger.warning(f"DeckTools: could not restore {target}: {exc}")
+        finally:
+            if readonly:
+                subprocess.run(["steamos-readonly", "enable"], capture_output=True)
+
+
 def _rollback_after_failure(state: Dict[str, Any]) -> None:
-    from paths import verify_slssteam_injected
     work = _work_dir()
-    if os.path.isfile(os.path.join(work, "setup.sh")):
+    if state.get("mode") == "flatpak":
+        import flatpak_runtime
+        if not state.get("hadAudit") and state.get("appId"):
+            flatpak_runtime.clear_audit(state["appId"])
+    elif os.path.isfile(os.path.join(work, "setup.sh")):
         try:
             _run_setup(work, "uninstall")
         except Exception as exc:
             logger.warning(f"DeckTools: setup.sh uninstall during rollback: {exc}")
     _restore(state)
-    verify_slssteam_injected()
+    _restore_launch_files(state)
 
 
-async def _revert() -> None:
-    from runtime import detect_slssteam_flavor, set_engine_setting
-    loop = asyncio.get_running_loop()
-    state = _load_state()
-    try:
-        _set(status="reverting", error=None)
-        if not state.get("migrated"):
-            raise RuntimeError("not_migrated_by_decktools")
-        await loop.run_in_executor(None, _rollback_after_failure, state)
-        if detect_slssteam_flavor() == "slsteam-moon":
-            raise RuntimeError("still_slsteam_moon")
-        set_engine_setting("ddm")
-        state["migrated"] = False
-        await loop.run_in_executor(None, _save_state, state)
-        _set(status="reverted")
-    except Exception as exc:
-        logger.warning(f"DeckTools: runtime revert failed: {exc}")
-        _set(status="failed", error=str(exc))
+def _install_flatpak(work: str, state: Dict[str, Any]) -> Dict[str, bool]:
+    """Copy the release's bin/ next to the override target and set LD_AUDIT."""
+    import flatpak_runtime
+    from paths import find_steam_root
+    app_id = flatpak_runtime.find_app_id()
+    state.update({"mode": "flatpak", "appId": app_id,
+                  "hadAudit": flatpak_runtime.audit_active(app_id)})
+    sls_dir = user_path(".local/share/SLSsteam")
+    os.makedirs(sls_dir, exist_ok=True)
+    current = flatpak_runtime.scan_library(os.path.join(sls_dir, "SLSsteam.so"))
+    incoming = flatpak_runtime.scan_library(os.path.join(work, "bin", "SLSsteam.so"))
+    keep_library = current["flatpak"] and not incoming["flatpak"]
+    if keep_library:
+        logger.info("DeckTools: keeping the installed SLSsteam.so: the release build does not load in Flatpak")
+    for name in os.listdir(os.path.join(work, "bin")):
+        if keep_library and name == "SLSsteam.so":
+            continue
+        shutil.copy2(os.path.join(work, "bin", name), os.path.join(sls_dir, name))
+    _chown_tree(sls_dir)
+    flatpak_runtime.set_audit(app_id)
+    flatpak_runtime.refresh_patterns(find_steam_root() or "", flatpak_runtime.config_root(app_id))
+    return flatpak_runtime.scan_library(os.path.join(sls_dir, "SLSsteam.so"))
 
 
 def _busy() -> bool:
-    return MIGRATION_STATE.get("status") in ("downloading", "preparing", "installing",
-                                             "rolling_back", "reverting")
+    return MIGRATION_STATE.get("status") in ("downloading", "preparing", "installing", "rolling_back")
 
 
 async def start_migration() -> Dict:
-    from runtime import detect_slssteam_flavor, steam_is_flatpak
+    from runtime import detect_slssteam_flavor
     if _busy():
         return {"success": False, "error": "busy"}
-    if steam_is_flatpak():
-        return {"success": False, "error": "flatpak_steam_unsupported"}
     if detect_slssteam_flavor() == "slsteam-moon":
         return {"success": False, "error": "already_slsteam_moon"}
     _set(status="queued", error=None)
@@ -334,17 +382,19 @@ async def start_migration() -> Dict:
     return {"success": True}
 
 
-async def start_revert() -> Dict:
-    if _busy():
-        return {"success": False, "error": "busy"}
-    if not _load_state().get("migrated"):
-        return {"success": False, "error": "not_migrated_by_decktools"}
-    _set(status="queued", error=None)
-    asyncio.create_task(_revert())
-    return {"success": True}
-
-
 def get_status() -> Dict:
     state = _load_state()
     return {"success": True, "state": dict(MIGRATION_STATE),
             "migrated": bool(state.get("migrated")), "tag": state.get("tag", "")}
+
+
+async def refresh_patterns() -> Dict:
+    """Run pattern-refresh for a Flatpak Steam (moon's wrapper does it on a host one)."""
+    import flatpak_runtime
+    from paths import find_steam_root
+    app_id = flatpak_runtime.find_app_id()
+    if not (app_id and flatpak_runtime.audit_active(app_id)):
+        return {"success": False, "error": "not_flatpak_moon"}
+    ok = await asyncio.get_running_loop().run_in_executor(
+        None, flatpak_runtime.refresh_patterns, find_steam_root() or "", flatpak_runtime.config_root(app_id))
+    return {"success": ok}

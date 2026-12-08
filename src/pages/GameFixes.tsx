@@ -27,6 +27,7 @@ import { signInToLuaTools } from "../components/LuaToolsAccount";
 import { applyFixLaunchOptions, clearFixLaunchOptions } from "../fixLaunch";
 import { useT } from "../i18n";
 import { catalogFixLabel, watchRevert } from "../fixUi";
+import { ScrollPage } from "../components/ui";
 
 // Fix types written to the fix log; "applied" marks compare against them.
 const TYPE_GENERIC = "Generic Fix";
@@ -238,7 +239,7 @@ export function GameFixes({ appid }: { appid: number }) {
     busyNow ? t("checking") : available ? "" : t("fixNotAvailable");
 
   return (
-    <div style={{ paddingTop: "40px", paddingBottom: "24px" }}>
+    <ScrollPage>
       <PanelSection title={`${t("fixes")} · ${gameName}`}>
         <PanelSectionRow>
           <div style={{ fontSize: "12px", color: "#8b929a" }}>
@@ -378,6 +379,6 @@ export function GameFixes({ appid }: { appid: number }) {
           <DialogButton onClick={verify} disabled={!installPath}>{t("verifyGameFiles")}</DialogButton>
         </FixCard>
       </Focusable>
-    </div>
+    </ScrollPage>
   );
 }

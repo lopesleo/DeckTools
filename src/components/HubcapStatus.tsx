@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ButtonItem, PanelSectionRow } from "@decky/ui";
+import { ActionRow } from "./ui";
 import { getHubcapStats, HubcapStats } from "../api";
 import { useT } from "../i18n";
 
@@ -45,17 +45,12 @@ export function HubcapStatus() {
   };
 
   return (
-    <>
-      <PanelSectionRow>
-        <ButtonItem layout="below" onClick={check} disabled={checking}>
-          {checking ? t("checking") : t("hubcapCheck")}
-        </ButtonItem>
-      </PanelSectionRow>
-      {stats && (
-        <PanelSectionRow>
-          <div style={{ fontSize: "12px" }}>{body()}</div>
-        </PanelSectionRow>
-      )}
-    </>
+    <ActionRow
+      label={t("hubcapCheck")}
+      description={stats ? body() : t("hubcapCheckDesc")}
+      button={checking ? t("checking") : t("checkNow")}
+      onClick={check}
+      disabled={checking}
+    />
   );
 }

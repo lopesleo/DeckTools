@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  ButtonItem,
   DialogButton,
   Focusable,
   PanelSectionRow,
@@ -18,6 +17,7 @@ import {
   toggleApi,
 } from "../api";
 import { useT } from "../i18n";
+import { ActionRow } from "./ui";
 
 const smallButton = {
   minWidth: "0",
@@ -137,11 +137,7 @@ export function SourceManager({ refreshKey = 0 }: { refreshKey?: number }) {
                   <TextField label={t("addSourceName")} value={editName}
                     onChange={(e: any) => setEditName(e?.target?.value ?? "")} />
                 </PanelSectionRow>
-                <PanelSectionRow>
-                  <ButtonItem layout="below" onClick={() => saveRename(api.index)}>
-                    {t("save")}
-                  </ButtonItem>
-                </PanelSectionRow>
+                <ActionRow label={t("sourceRename")} button={t("save")} onClick={() => saveRename(api.index)} />
               </>
             )}
           </div>
@@ -161,9 +157,7 @@ export function SourceManager({ refreshKey = 0 }: { refreshKey?: number }) {
             <TextField label={t("addSourceUrl")} value={newUrl}
               onChange={(e: any) => setNewUrl(e?.target?.value ?? "")} />
           </PanelSectionRow>
-          <PanelSectionRow>
-            <ButtonItem layout="below" onClick={add}>{t("addSourceSave")}</ButtonItem>
-          </PanelSectionRow>
+          <ActionRow label={t("addSource")} button={t("addSourceSave")} onClick={add} tone="accent" />
         </>
       )}
     </>

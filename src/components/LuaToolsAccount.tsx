@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
-import { PanelSectionRow } from "@decky/ui";
-import { ActionButton } from "./ActionButton";
+import { ConfirmModal, showModal } from "@decky/ui";
+import { ActionRow } from "./ui";
 import { promptText } from "./TextInputButton";
 import { clearLuaToolsAuth, getLuaToolsStatus, luaToolsSignIn } from "../api";
 import { useT } from "../i18n";
 
-/** Sign in to lua.tools with the six-character code from lua.tools on a phone or PC. */
-export function signInToLuaTools(t: (key: string, ...args: any[]) => string,
-                                  toast: (title: string, body: string) => void,
-                                  onDone?: () => void) {
+type T = (key: string, ...args: any[]) => string;
+type Toast = (title: string, body: string) => void;
+
+/** Ask for the 6-character code the lua.tools Discord bot gives on /login. */
+function askForCode(t: T, toast: Toast, onDone?: () => void) {
   promptText(t("luaToolsCodePrompt"), "", async (code) => {
     if (!code.trim()) return;
     const result = await luaToolsSignIn(code);
@@ -21,33 +22,50 @@ export function signInToLuaTools(t: (key: string, ...args: any[]) => string,
   });
 }
 
-export function LuaToolsAccount({ toast }: { toast: (title: string, body: string) => void }) {
+/**
+ * Sign in to lua.tools from a screen that does not show the instructions
+ * (a fix that needs an account): explain where the code comes from first.
+ */
+export function signInToLuaTools(t: T, toast: Toast, onDone?: () => void) {
+  showModal(
+    <ConfirmModal
+      strTitle="lua.tools"
+      strDescription={t("luaToolsHowTo")}
+      strOKButtonText={t("luaToolsSignInShort")}
+      onOK={() => askForCode(t, toast, onDone)}
+    />,
+  );
+}
+
+export function LuaToolsAccount({ toast }: { toast: Toast }) {
   const t = useT();
   const [status, setStatus] = useState<any>(null);
 
   const refresh = () => getLuaToolsStatus().then(setStatus);
-  useEffect(() => { refresh(); }, []);
+  useEffect(() => {
+    refresh();
+  }, []);
 
+  if (status?.configured) {
+    return (
+      <ActionRow
+        label="lua.tools"
+        description={t("luaToolsSignedInAs", status.username || "lua.tools")}
+        button={t("luaToolsSignOut")}
+        onClick={async () => {
+          await clearLuaToolsAuth();
+          refresh();
+        }}
+      />
+    );
+  }
   return (
-    <>
-      <PanelSectionRow>
-        <div style={{ fontSize: "12px", color: "#8b929a" }}>
-          {status?.configured
-            ? t("luaToolsSignedInAs", status.username || "lua.tools")
-            : t("luaToolsSignedOut")}
-        </div>
-      </PanelSectionRow>
-      {status?.configured ? (
-        <ActionButton
-          label={t("luaToolsSignOut")}
-          onClick={async () => { await clearLuaToolsAuth(); refresh(); }}
-        />
-      ) : (
-        <ActionButton
-          label={t("luaToolsSignIn")}
-          onClick={() => signInToLuaTools(t, toast, refresh)}
-        />
-      )}
-    </>
+    <ActionRow
+      label="lua.tools"
+      description={t("luaToolsHowTo")}
+      button={t("luaToolsSignInShort")}
+      onClick={() => askForCode(t, toast, refresh)}
+      tone="accent"
+    />
   );
 }

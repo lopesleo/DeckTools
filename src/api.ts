@@ -15,20 +15,31 @@ function parseResult<T = any>(raw: string): T {
 }
 
 // Platform
+export interface FlatpakStatus {
+  flatpak: boolean;
+  appId?: string;
+  auditSet?: boolean;
+  buildSupportsFlatpak?: boolean;
+  buildIsMoon?: boolean;
+}
+
 export interface RuntimeInfo {
   success: boolean;
   flavor: "slsteam-moon" | "enter-the-wired" | "none";
-  supportsNativeDownload: boolean;
+  /** slsteam-moon is installed and able to load in this Steam. */
+  ready: boolean;
   steamFlatpak: boolean;
-  engineSetting: "ddm" | "steam";
-  engine: "ddm" | "steam";
+  flatpak: FlatpakStatus;
 }
 
 export const getRuntimeInfo = async (): Promise<RuntimeInfo> =>
   parseResult(await call<[], string>("get_runtime_info"));
 
-export const setDownloadEngine = async (engine: "ddm" | "steam") =>
-  parseResult(await call<[string], string>("set_download_engine", engine));
+export interface AppArt { hero?: string; logo?: string; header?: string; capsule?: string; }
+
+/** Art URLs from Steam's local library cache, keyed by appid. */
+export const getAppArt = async (appids: number[]): Promise<{ success: boolean; art: Record<string, AppArt> }> =>
+  parseResult(await call<[number[]], string>("get_app_art", appids));
 
 export const getNativeInstallProgress = async (appid: number) =>
   parseResult(await call<[number], string>("get_native_install_progress", appid));
@@ -36,8 +47,8 @@ export const getNativeInstallProgress = async (appid: number) =>
 export const startRuntimeMigration = async () =>
   parseResult(await call<[], string>("start_runtime_migration"));
 
-export const startRuntimeRevert = async () =>
-  parseResult(await call<[], string>("start_runtime_revert"));
+export const refreshRuntimePatterns = async () =>
+  parseResult(await call<[], string>("refresh_runtime_patterns"));
 
 export const getRuntimeMigrationStatus = async () =>
   parseResult(await call<[], string>("get_runtime_migration_status"));
@@ -53,21 +64,6 @@ export const setManifestPin = async (appid: number, depot: number, gid: string, 
 export const getPlatformSummary = async () =>
   parseResult(await call<[], string>("get_platform_summary"));
 
-export const verifySlssteamInjected = async () =>
-  parseResult(await call<[], string>("verify_slssteam_injected"));
-
-export const getInjectionStatus = async () =>
-  parseResult(await call<[], string>("get_injection_status"));
-
-export const checkSlssteamHashStatus = async () =>
-  parseResult(await call<[], string>("check_slssteam_hash_status"));
-
-export const repairSlssteamHeadcrab = async () =>
-  parseResult(await call<[], string>("repair_slssteam_headcrab"));
-
-// Ask the Steam client to restart itself (same path as the power menu). It
-// works for native and Flatpak Steam and keeps the Gamescope session alive;
-// a plain `steam -shutdown` ends the session on distros like Anatase.
 export const restartSteam = async () => {
   try {
     SteamClient.User.StartRestart(false);
@@ -153,6 +149,11 @@ export const removeApi = async (index: number) =>
 
 export const reorderApis = async (order: number[]) =>
   parseResult<SourceListResult>(await call<[number[]], string>("reorder_apis", order));
+
+export const checkPluginUpdate = async () =>
+  parseResult<{ success: boolean; available: boolean; installed: string; latest: string; releaseUrl: string }>(
+    await call<[], string>("check_plugin_update"),
+  );
 
 export const checkGameUpdate = async (appid: number) =>
   parseResult(await call<[number], string>("check_game_update", appid));
@@ -246,23 +247,19 @@ export const uninstallGameFull = async (
     ),
   );
 
-// Goldberg Steam Emulator
-export const checkGoldbergStatus = async (installPath: string) =>
-  parseResult(
-    await call<[string], string>("check_goldberg_status", installPath),
-  );
-
-export const applyGoldberg = async (installPath: string, appid: number) =>
-  parseResult(
-    await call<[string, number], string>("apply_goldberg", installPath, appid),
-  );
-
-export const removeGoldberg = async (installPath: string, appid: number) =>
-  parseResult(
-    await call<[string, number], string>("remove_goldberg", installPath, appid),
-  );
-
 // Achievements (SLScheevo)
+export const startSlscheevoLogin = async (username: string, password: string, appid: number) =>
+  parseResult(await call<[string, string, number], string>("start_slscheevo_login", username, password, appid));
+
+export const getSlscheevoLoginStatus = async () =>
+  parseResult(await call<[], string>("get_slscheevo_login_status"));
+
+export const submitSlscheevoLoginCode = async (code: string) =>
+  parseResult(await call<[string], string>("submit_slscheevo_login_code", code));
+
+export const cancelSlscheevoLogin = async () =>
+  parseResult(await call<[], string>("cancel_slscheevo_login"));
+
 export const checkSlscheevoInstalled = async () =>
   parseResult(await call<[], string>("check_slscheevo_installed"));
 
@@ -342,6 +339,11 @@ export interface FixLaunchOptions {
   launcher: string;
   overrides: string;
 }
+
+export const getMoonSteamless = async (appid: number, accountId: number) =>
+  parseResult<{ success: boolean; ready: boolean; launchOptions: string }>(
+    await call<[number, number], string>("get_moon_steamless", appid, accountId),
+  );
 
 export const applyCatalogFix = async (
   appid: number,
@@ -488,52 +490,12 @@ export const applyLinuxNativeFix = async (installPath: string) =>
     await call<[string], string>("apply_linux_native_fix", installPath),
   );
 
-// Workshop
-export const startWorkshopDownload = async (appid: number, pubfileId: number, targetLibraryPath: string = "") =>
-  parseResult(
-    await call<[number, number, string], string>(
-      "start_workshop_download",
-      appid,
-      pubfileId,
-      targetLibraryPath,
-    ),
-  );
-
-export const getWorkshopDownloadStatus = async () =>
-  parseResult(await call<[], string>("get_workshop_download_status"));
-
-export const cancelWorkshopDownload = async () =>
-  parseResult(await call<[], string>("cancel_workshop_download"));
-
 // Repair / Maintenance
 export const repairAppmanifest = async (appid: number) =>
   parseResult(await call<[number], string>("repair_appmanifest", appid));
 export const reconfigureSlssteam = async (appid: number) =>
   parseResult(await call<[number], string>("reconfigure_slssteam", appid));
 
-// Steamless DRM Removal
-export const checkSteamlessInstalled = async () =>
-  parseResult(await call<[], string>("check_steamless_installed"));
-
-export const downloadSteamless = async () =>
-  parseResult(await call<[], string>("download_steamless"));
-
-export const getSteamlessDownloadStatus = async () =>
-  parseResult(await call<[], string>("get_steamless_download_status"));
-
-export const runSteamless = async (installPath: string) =>
-  parseResult(await call<[string], string>("run_steamless", installPath));
-
-export const getSteamlessStatus = async () =>
-  parseResult(await call<[], string>("get_steamless_status"));
-
 // Store AppID Detection
 export const detectStoreAppid = async () =>
   parseResult(await call<[], string>("detect_store_appid"));
-
-// Dependencies
-export const checkDependencies = async () =>
-  parseResult(await call<[], string>("check_dependencies"));
-
-export const installDependencies = async () =>
-  parseResult(await call<[], string>("install_dependencies"));
