@@ -11,8 +11,16 @@ import { GameList } from "./pages/GameList";
 import { GameDetail } from "./pages/GameDetail";
 import { Settings } from "./pages/Settings";
 import { Downloads } from "./pages/Downloads";
+import { FixCatalog } from "./pages/FixCatalog";
+import { GameFixes } from "./pages/GameFixes";
 import { AppPageButton } from "./components/AppPageButton";
-import { ROUTE_GAME_DETAIL, ROUTE_SETTINGS, ROUTE_DOWNLOADS } from "./routes";
+import {
+  ROUTE_GAME_DETAIL,
+  ROUTE_SETTINGS,
+  ROUTE_DOWNLOADS,
+  ROUTE_FIX_CATALOG,
+  ROUTE_GAME_FIXES,
+} from "./routes";
 
 function patchLibraryApp() {
   return routerHook.addPatch("/library/app/:appid", (tree: any) => {
@@ -73,6 +81,11 @@ export default definePlugin(() => {
 
   routerHook.addRoute(ROUTE_SETTINGS, () => <Settings />);
   routerHook.addRoute(ROUTE_DOWNLOADS, () => <Downloads />);
+  routerHook.addRoute(ROUTE_FIX_CATALOG, () => <FixCatalog />);
+  routerHook.addRoute(ROUTE_GAME_FIXES + "/:appid", () => {
+    const appid = parseInt(window.location.pathname.split("/").pop() || "0", 10);
+    return <GameFixes appid={appid} />;
+  });
 
   // Patch library app detail page to show "Added via DeckTools" badge
   const libraryPatch = patchLibraryApp();
@@ -86,6 +99,8 @@ export default definePlugin(() => {
       routerHook.removeRoute(ROUTE_GAME_DETAIL + "/:appid");
       routerHook.removeRoute(ROUTE_SETTINGS);
       routerHook.removeRoute(ROUTE_DOWNLOADS);
+      routerHook.removeRoute(ROUTE_FIX_CATALOG);
+      routerHook.removeRoute(ROUTE_GAME_FIXES + "/:appid");
       routerHook.removePatch("/library/app/:appid", libraryPatch);
     },
   };

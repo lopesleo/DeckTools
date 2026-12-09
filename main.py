@@ -34,7 +34,6 @@ def _j(obj) -> str:
     return json.dumps(obj)
 
 
-_injection_repaired_on_startup: bool = False
 
 
 class Plugin:
@@ -43,35 +42,30 @@ class Plugin:
     # ==========================================================================
 
     async def _main(self):
-        global _injection_repaired_on_startup
         logger.info("DeckTools: Plugin loaded")
         try:
             from api_manifest import init_apis
-            from downloads import init_applist, init_games_db, validate_ddm_cache
-            from paths import get_platform_summary, verify_slssteam_injected
-
-            # Check + auto-repair SLSsteam injection before anything else
-            try:
-                inj = verify_slssteam_injected()
-                if inj.get("patched"):
-                    _injection_repaired_on_startup = True
-                    logger.info("DeckTools: SLSsteam injection was missing — patched steam.sh. Steam restart required.")
-                elif inj.get("already_ok"):
-                    logger.info("DeckTools: SLSsteam injection OK")
-                else:
-                    logger.warning(f"DeckTools: SLSsteam injection check: {inj}")
-            except Exception as exc:
-                logger.warning(f"DeckTools: SLSsteam injection check failed: {exc}")
+            from downloads import init_applist, init_games_db
+            from paths import get_platform_summary
 
             summary = get_platform_summary()
             logger.info(f"DeckTools: Platform summary: {json.dumps(summary)}")
 
             await init_apis()
-            await validate_ddm_cache()
             await init_applist()
             await init_games_db()
         except Exception as exc:
             logger.error(f"DeckTools: _main init error: {exc}")
+
+        # A Flatpak Steam has no moon wrapper to refresh the hook patterns
+        # after a Steam update, so do it here (in the background: it can
+        # take a while and only matters for the next Steam start).
+        try:
+            import asyncio
+            from runtime_migration import refresh_patterns
+            asyncio.create_task(refresh_patterns())
+        except Exception as exc:
+            logger.warning(f"DeckTools: pattern refresh not started: {exc}")
 
     async def _unload(self):
         logger.info("DeckTools: Plugin unloading")
@@ -90,32 +84,28 @@ class Plugin:
     # Platform & Paths
     # ==========================================================================
 
-    async def get_injection_status(self) -> str:
-        """Return whether SLSsteam injection is OK and if it was repaired on startup."""
-        from paths import verify_slssteam_injected
-        result = verify_slssteam_injected()
-        result["was_repaired_on_startup"] = _injection_repaired_on_startup
-        return _j(result)
-
     async def restart_steam(self) -> str:
-        """Shutdown Steam as deck user (Game Mode auto-restarts it)."""
+        """Shutdown Steam as the desktop user (Game Mode auto-restarts it)."""
         import subprocess, os
-        steam_bin = "/home/deck/.local/share/Steam/ubuntu12_32/steam"
-        # Try IPC shutdown as deck user first
+        from paths import find_steam_root, user_name, user_path
+        user = user_name()
+        steam_root = find_steam_root() or user_path(".local/share/Steam")
+        steam_bin = os.path.join(steam_root, "ubuntu12_32", "steam")
+        # Try IPC shutdown as the desktop user first
         for cmd in [
-            ["sudo", "-u", "deck", steam_bin, "-shutdown"],
-            ["su", "-c", f"{steam_bin} -shutdown", "deck"],
+            ["sudo", "-u", user, steam_bin, "-shutdown"],
+            ["su", "-c", f"{steam_bin} -shutdown", user],
         ]:
             try:
                 subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return _j({"success": True})
             except Exception:
                 continue
-        # Fallback: SIGTERM to steam process owned by deck
+        # Fallback: SIGTERM to steam process owned by the desktop user
         try:
             import signal
             result = subprocess.run(
-                ["pgrep", "-u", "deck", "-f", "ubuntu12_32/steam"],
+                ["pgrep", "-u", user, "-f", "ubuntu12_32/steam"],
                 capture_output=True, text=True
             )
             for pid_str in result.stdout.strip().splitlines():
@@ -127,21 +117,64 @@ class Plugin:
         except Exception as exc:
             return _j({"success": False, "error": str(exc)})
 
+    async def get_runtime_info(self) -> str:
+        from runtime import get_runtime_info
+        try:
+            return _j(get_runtime_info())
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
+    async def get_app_art(self, appids: list) -> str:
+        import asyncio
+        try:
+            from app_art import get_app_art
+            return _j(await asyncio.get_running_loop().run_in_executor(None, get_app_art, list(appids or [])))
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
+    async def get_native_install_progress(self, appid: int) -> str:
+        import asyncio
+        from runtime import native_install_progress
+        try:
+            loop = asyncio.get_running_loop()
+            return _j(await loop.run_in_executor(None, native_install_progress, appid))
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
+    async def start_runtime_migration(self) -> str:
+        from runtime_migration import start_migration
+        return _j(await start_migration())
+
+    async def refresh_runtime_patterns(self) -> str:
+        from runtime_migration import refresh_patterns
+        try:
+            return _j(await refresh_patterns())
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
+    async def get_runtime_migration_status(self) -> str:
+        from runtime_migration import get_status
+        return _j(get_status())
+
+    async def get_manifest_pins(self, appid: int) -> str:
+        import asyncio
+        from manifest_pins import get_pins
+        try:
+            return _j(await asyncio.get_running_loop().run_in_executor(None, get_pins, appid))
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
+    async def set_manifest_pin(self, appid: int, depot: int, gid: str, locked: bool) -> str:
+        import asyncio
+        from manifest_pins import set_pin
+        try:
+            return _j(await asyncio.get_running_loop().run_in_executor(None, set_pin, appid, depot, gid, locked))
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
     async def get_platform_summary(self) -> str:
         from paths import get_platform_summary
         return _j(get_platform_summary())
-
-    async def verify_slssteam_injected(self) -> str:
-        from paths import verify_slssteam_injected
-        return _j(verify_slssteam_injected())
-
-    async def check_slssteam_hash_status(self) -> str:
-        from slssteam_ops import check_slssteam_hash_status
-        return _j(check_slssteam_hash_status())
-
-    async def repair_slssteam_headcrab(self) -> str:
-        from slssteam_ops import repair_slssteam_headcrab
-        return _j(await repair_slssteam_headcrab())
 
     # ==========================================================================
     # API Manifest
@@ -161,6 +194,8 @@ class Plugin:
 
     async def save_ryu_cookie(self, cookie_content: str) -> str:
         from api_manifest import save_ryu_cookie
+        from downloads import clear_availability_cache
+        clear_availability_cache()
         return _j(save_ryu_cookie(cookie_content))
 
     async def load_ryu_cookie(self) -> str:
@@ -170,6 +205,8 @@ class Plugin:
 
     async def update_morrenus_key(self, key_content: str) -> str:
         from api_manifest import update_morrenus_key
+        from downloads import clear_availability_cache
+        clear_availability_cache()
         return _j(update_morrenus_key(key_content))
 
     async def load_morrenus_key(self) -> str:
@@ -183,6 +220,51 @@ class Plugin:
     async def check_game_update(self, appid: int) -> str:
         from api_manifest import check_game_update
         return _j(await check_game_update(appid))
+
+    async def check_plugin_update(self) -> str:
+        from plugin_updates import check_plugin_update
+        return _j(await check_plugin_update())
+
+    async def check_apis_for_app(self, appid: int, force: bool = False) -> str:
+        from downloads import check_apis_for_app
+        return _j(await check_apis_for_app(appid, force))
+
+    async def get_hubcap_stats(self) -> str:
+        from api_manifest import get_hubcap_stats
+        return _j(await get_hubcap_stats())
+
+    async def get_all_apis(self) -> str:
+        from api_manifest import get_all_apis
+        return _j(get_all_apis())
+
+    async def add_custom_api(self, name: str, url: str, success_code=None,
+                             unavailable_code=None) -> str:
+        from api_manifest import add_custom_api
+        from downloads import clear_availability_cache
+        clear_availability_cache()
+        return _j(add_custom_api(name, url, success_code, unavailable_code))
+
+    async def toggle_api(self, index: int, enabled: bool) -> str:
+        from api_manifest import toggle_api
+        from downloads import clear_availability_cache
+        clear_availability_cache()
+        return _j(toggle_api(index, enabled))
+
+    async def rename_api(self, index: int, name: str) -> str:
+        from api_manifest import rename_api
+        return _j(rename_api(index, name))
+
+    async def remove_api(self, index: int) -> str:
+        from api_manifest import remove_api
+        from downloads import clear_availability_cache
+        clear_availability_cache()
+        return _j(remove_api(index))
+
+    async def reorder_apis(self, order: list) -> str:
+        from api_manifest import reorder_apis
+        from downloads import clear_availability_cache
+        clear_availability_cache()
+        return _j(reorder_apis(order))
 
     # ==========================================================================
     # Downloads
@@ -244,13 +326,13 @@ class Plugin:
         from downloads import get_games_database
         return _j(get_games_database())
 
-    async def save_launcher_path_config(self, path: str) -> str:
-        from downloads import save_launcher_path_config
-        return _j(save_launcher_path_config(path))
+    async def get_smart_sources(self) -> str:
+        from downloads import get_smart_sources
+        return _j(get_smart_sources())
 
-    async def load_launcher_path(self) -> str:
-        from downloads import load_launcher_path
-        return _j({"success": True, "path": load_launcher_path()})
+    async def set_smart_sources(self, enabled: bool) -> str:
+        from downloads import set_smart_sources
+        return _j(set_smart_sources(enabled))
 
     # ==========================================================================
     # Steam Utils
@@ -261,8 +343,13 @@ class Plugin:
         return _j(get_game_install_path_response(appid))
 
     async def get_installed_games(self) -> str:
-        from steam_utils import get_installed_games
-        return _j({"success": True, "games": get_installed_games()})
+        try:
+            import asyncio
+            from steam_utils import get_installed_games
+            games = await asyncio.get_running_loop().run_in_executor(None, get_installed_games)
+            return _j({"success": True, "games": games})
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
 
     async def get_steam_libraries(self) -> str:
         from steam_utils import get_steam_libraries
@@ -338,24 +425,24 @@ class Plugin:
         return _j(uninstall_game_full(appid, remove_compatdata))
 
     # ==========================================================================
-    # Goldberg Steam Emulator
-    # ==========================================================================
-
-    async def check_goldberg_status(self, install_path: str) -> str:
-        from goldberg import check_goldberg_status
-        return _j(check_goldberg_status(install_path))
-
-    async def apply_goldberg(self, install_path: str, appid: int) -> str:
-        from goldberg import apply_goldberg
-        return _j(apply_goldberg(install_path, appid))
-
-    async def remove_goldberg(self, install_path: str, appid: int) -> str:
-        from goldberg import remove_goldberg
-        return _j(remove_goldberg(install_path, appid))
-
-    # ==========================================================================
     # Achievements (SLScheevo)
     # ==========================================================================
+
+    async def start_slscheevo_login(self, username: str, password: str, appid: int) -> str:
+        from slscheevo_login import start_login
+        return _j(start_login(username, password, appid))
+
+    async def get_slscheevo_login_status(self) -> str:
+        from slscheevo_login import login_status
+        return _j(login_status())
+
+    async def submit_slscheevo_login_code(self, code: str) -> str:
+        from slscheevo_login import submit_code
+        return _j(submit_code(code))
+
+    async def cancel_slscheevo_login(self) -> str:
+        from slscheevo_login import cancel_login
+        return _j(cancel_login())
 
     async def check_slscheevo_installed(self) -> str:
         from achievements import check_slscheevo_installed
@@ -405,9 +492,82 @@ class Plugin:
         from fixes import apply_game_fix
         return _j(await apply_game_fix(appid, download_url, install_path, fix_type, game_name))
 
+    async def apply_catalog_fix(self, appid: int, source: str, fix_id: str, fix_type: str = "", game_name: str = "") -> str:
+        from fixes import apply_catalog_fix
+        return _j(await apply_catalog_fix(appid, source, fix_id, fix_type, game_name))
+
+    async def resolve_online_fix(self, appid: int, game_name: str = "") -> str:
+        try:
+            from fixes import resolve_online_fix
+            return _j(await resolve_online_fix(appid, game_name))
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
+    async def get_fix_listings(self, force: bool = False) -> str:
+        try:
+            from fix_catalog import lua_tools_listings
+            return _j({"success": True, **await lua_tools_listings(bool(force))})
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
+    async def get_luatools_game_fixes(self, appid: int) -> str:
+        try:
+            from fix_catalog import lua_tools_game_fixes
+            fixes = await lua_tools_game_fixes(int(appid))
+            if fixes is None:
+                return _j({"success": False, "error": "luatools_unavailable"})
+            return _j({"success": True, "fixes": fixes})
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
+    async def install_fix_manifest(self, appid: int, fix_id: str, target_library_path: str = "") -> str:
+        try:
+            from downloads import start_fix_manifest_install
+            return _j(await start_fix_manifest_install(appid, fix_id, target_library_path))
+        except Exception as exc:
+            return _j({"success": False, "error": str(exc)})
+
+    async def get_proton_status(self, appid: int) -> str:
+        from fixes import get_proton_status
+        return _j(await get_proton_status(appid))
+
+    async def get_fix_launch_options(self, appid: int) -> str:
+        from fixes import get_fix_launch_options
+        return _j(await get_fix_launch_options(appid))
+
+    async def get_clear_fix_launch_options(self, appid: int) -> str:
+        from fixes import get_clear_fix_launch_options
+        return _j(await get_clear_fix_launch_options(appid))
+
+    async def get_protondb_status(self, appid: int) -> str:
+        from fixes import get_protondb_status
+        return _j(await get_protondb_status(appid))
+
+    async def lua_tools_sign_in(self, code: str) -> str:
+        from lua_tools_auth import sign_in_with_code
+        return _j(await sign_in_with_code(code))
+
+    async def get_lua_tools_status(self) -> str:
+        from lua_tools_auth import get_status
+        return _j(await get_status())
+
+    async def clear_lua_tools_auth(self) -> str:
+        from lua_tools_auth import clear
+        return _j(await clear())
+
+    async def clear_ryu_cookie(self) -> str:
+        from api_manifest import clear_ryu_cookie
+        from downloads import clear_availability_cache
+        clear_availability_cache()
+        return _j(clear_ryu_cookie())
+
     async def get_apply_fix_status(self, appid: int) -> str:
         from fixes import get_apply_fix_status
         return _j(get_apply_fix_status(appid))
+
+    async def get_moon_steamless(self, appid: int, account_id: int) -> str:
+        from runtime import get_moon_steamless
+        return _j(get_moon_steamless(appid, account_id))
 
     async def cancel_apply_fix(self, appid: int) -> str:
         from fixes import cancel_apply_fix
@@ -430,26 +590,6 @@ class Plugin:
         return _j(apply_linux_native_fix(install_path))
 
     # ==========================================================================
-    # Workshop
-    # ==========================================================================
-
-    async def start_workshop_download(self, appid: int, pubfile_id: int, target_library_path: str = "") -> str:
-        from workshop import start_workshop_download
-        return _j(await start_workshop_download(appid, pubfile_id, target_library_path))
-
-    async def get_workshop_download_status(self) -> str:
-        from workshop import get_workshop_download_status
-        return _j(get_workshop_download_status())
-
-    async def cancel_workshop_download(self) -> str:
-        from workshop import cancel_workshop_download
-        return _j(await cancel_workshop_download())
-
-    async def save_workshop_tool_path(self, path: str) -> str:
-        from workshop import save_workshop_tool_path
-        return _j(save_workshop_tool_path(path))
-
-    # ==========================================================================
     # Repair / Maintenance
     # ==========================================================================
 
@@ -460,30 +600,6 @@ class Plugin:
     async def reconfigure_slssteam(self, appid: int) -> str:
         from slssteam_ops import reconfigure_slssteam
         return _j(await reconfigure_slssteam(appid))
-
-    # ==========================================================================
-    # Steamless DRM Removal
-    # ==========================================================================
-
-    async def check_steamless_installed(self) -> str:
-        from steamless import check_steamless_installed
-        return _j(check_steamless_installed())
-
-    async def download_steamless(self) -> str:
-        from steamless import download_steamless
-        return _j(await download_steamless())
-
-    async def get_steamless_download_status(self) -> str:
-        from steamless import get_steamless_download_status
-        return _j(get_steamless_download_status())
-
-    async def run_steamless(self, install_path: str) -> str:
-        from steamless import run_steamless
-        return _j(await run_steamless(install_path))
-
-    async def get_steamless_status(self) -> str:
-        from steamless import get_steamless_status
-        return _j(get_steamless_status())
 
     # ==========================================================================
     # Store AppID Detection
@@ -516,19 +632,3 @@ class Plugin:
         except Exception as exc:
             logger.debug(f"DeckTools: detect_store_appid error: {exc}")
             return _j({"success": False, "error": str(exc)})
-
-    # ==========================================================================
-    # Installer (Dependencies)
-    # ==========================================================================
-
-    async def check_dependencies(self) -> str:
-        from installer import check_dependencies
-        return _j(check_dependencies())
-
-    async def install_dependencies(self) -> str:
-        from installer import install_dependencies
-        return _j(await install_dependencies())
-
-    async def get_install_status(self) -> str:
-        from installer import get_install_status
-        return _j(get_install_status())

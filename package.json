@@ -1,8 +1,9 @@
 {
   "name": "decktools",
-  "version": "0.6.1",
+  "version": "1.0.0",
   "description": "Decky Loader plugin for game library and configuration management on Steam Deck",
   "type": "module",
+  "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
     "url": "https://github.com/lopesleo/DeckTools"

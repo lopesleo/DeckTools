@@ -1,64 +1,45 @@
-import { useEffect, useState } from "react";
-import {
-  PanelSection,
-  PanelSectionRow,
-  ButtonItem,
-  TextField,
-  ToggleField,
-  Navigation,
-} from "@decky/ui";
+import { useCallback, useEffect, useState } from "react";
+import { ConfirmModal, Field, Navigation, showModal, Tabs, TextField, ToggleField } from "@decky/ui";
 import { toaster } from "@decky/api";
-import { ProgressBar } from "../components/ProgressBar";
-import { ActionButton } from "../components/ActionButton";
 import {
-  startDownload,
-  getDownloadStatus,
-  cancelDownload,
-  hasLuatoolsForApp,
-  getGameInstallPath,
   addFakeAppId,
-  removeFakeAppId,
-  checkFakeAppIdStatus,
-  addGameToken,
-  removeGameToken,
-  checkGameTokenStatus,
   addGameDlcs,
-  removeGameDlcs,
-  checkGameDlcsStatus,
-  checkForFixes,
-  applyGameFix,
-  getApplyFixStatus,
-  cancelApplyFix,
-  getInstalledFixes,
-  unfixGame,
-  getUnfixStatus,
+  addGameToken,
   applyLinuxNativeFix,
-  uninstallGameFull,
-  fetchAppName,
-  repairAppmanifest,
-  reconfigureSlssteam,
-  checkGameUpdate,
-  checkGoldbergStatus,
-  applyGoldberg,
-  removeGoldberg,
+  cancelDownload,
   checkAchievementsStatus,
-  generateAchievements,
-  getGenerateStatus,
+  checkFakeAppIdStatus,
+  checkGameDlcsStatus,
+  checkGameTokenStatus,
+  checkGameUpdate,
   downloadSlscheevo,
+  fetchAppName,
+  generateAchievements,
+  getDownloadStatus,
+  getGameInstallPath,
+  getGenerateStatus,
+  getInstalledFixes,
   getSlscheevoDownloadStatus,
-  getSteamLibraries,
-  checkSteamlessInstalled,
-  downloadSteamless,
-  getSteamlessDownloadStatus,
-  runSteamless,
-  getSteamlessStatus,
+  hasLuatoolsForApp,
+  reconfigureSlssteam,
+  removeFakeAppId,
+  removeGameDlcs,
+  removeGameToken,
+  repairAppmanifest,
+  startDownload,
+  uninstallGameFull,
 } from "../api";
-import { useT } from "../i18n";
-import { showLibraryPicker } from "../components/LibraryPickerModal";
-
-interface GameDetailProps {
-  appid: number;
-}
+import { formatDownloadError, useT } from "../i18n";
+import { SourceAvailability } from "../components/SourceAvailability";
+import { ProtonDbBadge } from "../components/ProtonDbBadge";
+import { NativeInstall } from "../components/NativeInstall";
+import { SlscheevoLogin } from "../components/SlscheevoLogin";
+import { SteamlessFix } from "../components/SteamlessFix";
+import { ManifestPins } from "../components/ManifestPins";
+import { ActionRow, Badge, Bar, HeroHeader, InfoRow, Page, Section } from "../components/ui";
+import { downloadPercent, isActive, statusLabel } from "../downloadUi";
+import { formatBytes, formatSpeed } from "../theme";
+import { ROUTE_GAME_FIXES } from "../routes";
 
 interface InstalledFix {
   date: string;
@@ -66,258 +47,120 @@ interface InstalledFix {
   filesCount: number;
 }
 
-function formatSpeed(bytesPerSec: number): string {
-  if (bytesPerSec < 1024) return `${bytesPerSec} B/s`;
-  if (bytesPerSec < 1024 * 1024)
-    return `${(bytesPerSec / 1024).toFixed(1)} KB/s`;
-  return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
-}
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024)
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
-export function GameDetail({ appid }: GameDetailProps) {
+export function GameDetail({ appid }: { appid: number }) {
   const t = useT();
-  const [gameName, setGameName] = useState(`Game ${appid}`);
+  const [tab, setTab] = useState("overview");
+  const [gameName, setGameName] = useState(`App ${appid}`);
   const [hasLua, setHasLua] = useState(false);
   const [installPath, setInstallPath] = useState("");
   const [gameSize, setGameSize] = useState(0);
   const [downloadState, setDownloadState] = useState<any>(null);
+  const [updateStatus, setUpdateStatus] = useState<string | null>(null);
   const [fakeAppId, setFakeAppId] = useState(false);
   const [fakeIdValue, setFakeIdValue] = useState("480");
   const [hasToken, setHasToken] = useState(false);
   const [hasDlcs, setHasDlcs] = useState(false);
   const [dlcCount, setDlcCount] = useState(0);
-  const [fixes, setFixes] = useState<any>(null);
-  const [fixStatus, setFixStatus] = useState<any>(null);
   const [installedFixes, setInstalledFixes] = useState<InstalledFix[]>([]);
-  const [confirmUninstall, setConfirmUninstall] = useState(false);
-  const [showAdvancedOptions, setShowAdvancedOptions] = useState(false);
   const [removeCompatdata, setRemoveCompatdata] = useState(false);
-  const [updateStatus, setUpdateStatus] = useState<string | null>(null);
-  const [goldbergApplied, setGoldbergApplied] = useState(false);
   const [achievementStatus, setAchievementStatus] = useState("");
   const [achievementGenState, setAchievementGenState] = useState<any>(null);
-  const [slscheevoBinaryPath, setSlscheevoBinaryPath] = useState("");
   const [busy, setBusy] = useState("");
-  const [steamlessInstalled, setSteamlessInstalled] = useState(false);
-  const [steamlessDotnet, setSteamlessDotnet] = useState(false);
-  const [steamlessDownloadState, setSteamlessDownloadState] = useState<any>(null);
-  const [steamlessState, setSteamlessState] = useState<any>(null);
-  const [steamLibraries, setSteamLibraries] = useState<any[]>([]);
 
   const toast = (title: string, body?: string, duration = 3000) =>
     toaster.toast({ title, body: body || gameName, duration });
 
-  const loadInstalledFixes = async () => {
-    const result = await getInstalledFixes();
-    if (result.success && result.fixes) {
-      const gameFixes = result.fixes
-        .filter((f: any) => f.appid === appid)
-        .map((f: any) => ({
-          date: f.date,
-          fixType: f.fixType,
-          filesCount: f.filesCount || 0,
-        }));
-      setInstalledFixes(gameFixes);
+  const loadAchievements = useCallback(async () => {
+    const r = await checkAchievementsStatus(appid);
+    if (r.success) {
+      setAchievementStatus(r.status);
     }
-  };
-
-  useEffect(() => {
-    const load = async () => {
-      // Load libraries immediately so the picker is ready before user clicks
-      getSteamLibraries().then((libResult) => {
-        if (libResult.success && libResult.libraries) {
-          setSteamLibraries(libResult.libraries);
-        }
-      });
-
-      const nameResult = await fetchAppName(appid);
-      if (nameResult.success && nameResult.name) {
-        setGameName(nameResult.name);
-      }
-
-      const luaResult = await hasLuatoolsForApp(appid);
-      if (luaResult.success) setHasLua(luaResult.exists);
-
-      const pathResult = await getGameInstallPath(appid);
-      if (pathResult.success) {
-        setInstallPath(pathResult.installPath || "");
-        if (pathResult.sizeOnDisk) setGameSize(pathResult.sizeOnDisk);
-
-        if (pathResult.installPath) {
-          const gbResult = await checkGoldbergStatus(pathResult.installPath);
-          if (gbResult.success) setGoldbergApplied(gbResult.applied);
-        }
-      }
-
-      const fakeResult = await checkFakeAppIdStatus(appid);
-      if (fakeResult.success) setFakeAppId(fakeResult.exists);
-
-      const tokenResult = await checkGameTokenStatus(appid);
-      if (tokenResult.success) setHasToken(tokenResult.exists);
-
-      const dlcResult = await checkGameDlcsStatus(appid);
-      if (dlcResult.success) {
-        setHasDlcs(dlcResult.exists);
-        if (dlcResult.count) setDlcCount(dlcResult.count);
-      }
-
-      const dlStatus = await getDownloadStatus(appid);
-      if (
-        dlStatus.success &&
-        dlStatus.state &&
-        Object.keys(dlStatus.state).length > 0
-      ) {
-        setDownloadState(dlStatus.state);
-      }
-
-      await loadInstalledFixes();
-
-      const achResult = await checkAchievementsStatus(appid);
-      if (achResult.success) {
-        setAchievementStatus(achResult.status);
-        if (achResult.binaryPath) setSlscheevoBinaryPath(achResult.binaryPath);
-      }
-
-      const slResult = await checkSteamlessInstalled();
-      if (slResult.success) {
-        setSteamlessInstalled(slResult.installed);
-        setSteamlessDotnet(slResult.dotnetAvailable);
-      }
-
-};
-    load();
+    return r;
   }, [appid]);
 
-  // Poll download status
   useEffect(() => {
-    if (
-      !downloadState ||
-      ["done", "failed", "cancelled"].includes(downloadState.status)
-    ) {
-      return;
-    }
-    const interval = setInterval(async () => {
-      const status = await getDownloadStatus(appid);
-      if (status.success && status.state) {
-        setDownloadState(status.state);
-        if (status.state.status === "done") {
-          setHasLua(true);
-          setUpdateStatus(null);
-          toast(t("toastDownloadComplete"), gameName);
-        } else if (status.state.status === "failed") {
-          toast(t("toastDownloadFailed"), status.state.error || gameName, 5000);
-        }
+    (async () => {
+      const name = await fetchAppName(appid);
+      if (name.success && name.name) setGameName(name.name);
+
+      const lua = await hasLuatoolsForApp(appid);
+      if (lua.success) setHasLua(lua.exists);
+
+      const path = await getGameInstallPath(appid);
+      if (path.success) {
+        setInstallPath(path.installPath || "");
+        if (path.sizeOnDisk) setGameSize(path.sizeOnDisk);
+      }
+
+      const [fake, token, dlcs, dl, fixes] = await Promise.all([
+        checkFakeAppIdStatus(appid),
+        checkGameTokenStatus(appid),
+        checkGameDlcsStatus(appid),
+        getDownloadStatus(appid),
+        getInstalledFixes(),
+      ]);
+      if (fake.success) setFakeAppId(fake.exists);
+      if (token.success) setHasToken(token.exists);
+      if (dlcs.success) {
+        setHasDlcs(dlcs.exists);
+        if (dlcs.count) setDlcCount(dlcs.count);
+      }
+      if (dl.success && dl.state && Object.keys(dl.state).length > 0) setDownloadState(dl.state);
+      if (fixes.success && fixes.fixes) {
+        setInstalledFixes(
+          fixes.fixes
+            .filter((f: any) => f.appid === appid)
+            .map((f: any) => ({ date: f.date, fixType: f.fixType, filesCount: f.filesCount || 0 })),
+        );
+      }
+      await loadAchievements();
+    })();
+  }, [appid]);
+
+  // Poll the manifest download while it runs.
+  useEffect(() => {
+    if (!isActive(downloadState?.status)) return;
+    const id = setInterval(async () => {
+      const r = await getDownloadStatus(appid);
+      if (!(r.success && r.state)) return;
+      setDownloadState(r.state);
+      if (r.state.status === "done") {
+        setHasLua(true);
+        setUpdateStatus(null);
+        toast(t("nativeProvisioned"));
+      } else if (r.state.status === "failed") {
+        toast(t("toastDownloadFailed"), formatDownloadError(t, r.state.error, "") || gameName, 5000);
       }
     }, 1000);
-    return () => clearInterval(interval);
-  }, [downloadState, appid, t]);
+    return () => clearInterval(id);
+  }, [downloadState?.status, appid]);
 
-  // Poll fix status
-  useEffect(() => {
-    if (
-      !fixStatus ||
-      ["done", "failed", "cancelled"].includes(fixStatus.status)
-    ) {
-      return;
-    }
-    const interval = setInterval(async () => {
-      const status = await getApplyFixStatus(appid);
-      if (status.success && status.state) {
-        setFixStatus(status.state);
-        if (status.state.status === "done") {
-          toast(t("toastSuccess"), gameName);
-          loadInstalledFixes();
-        } else if (status.state.status === "failed") {
-          toast(t("toastError"), status.state.error || gameName, 5000);
-        }
-      }
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [fixStatus, appid]);
-
-  // Poll achievement generation status
+  // Poll achievement generation.
   useEffect(() => {
     if (achievementStatus !== "generating") return;
-    const interval = setInterval(async () => {
-      const status = await getGenerateStatus(appid);
-      if (status.success && status.state) {
-        setAchievementGenState(status.state);
-        if (status.state.status === "done") {
-          setAchievementStatus("generated");
-          toast(t("toastAchievementsGenerated"), gameName);
-        } else if (status.state.status === "error") {
-          setAchievementStatus("ready");
-          toast(t("toastAchievementsFailed"), status.state.error || gameName, 5000);
-        }
+    const id = setInterval(async () => {
+      const r = await getGenerateStatus(appid);
+      if (!(r.success && r.state)) return;
+      setAchievementGenState(r.state);
+      if (r.state.status === "done") {
+        setAchievementStatus("generated");
+        toast(t("toastAchievementsGenerated"));
+      } else if (r.state.status === "error") {
+        setAchievementStatus("ready");
+        toast(t("toastAchievementsFailed"), r.state.error || gameName, 5000);
       }
     }, 1500);
-    return () => clearInterval(interval);
+    return () => clearInterval(id);
   }, [achievementStatus, appid]);
 
-  // Poll Steamless download
-  useEffect(() => {
-    if (!steamlessDownloadState || steamlessDownloadState.status !== "downloading") return;
-    const interval = setInterval(async () => {
-      const status = await getSteamlessDownloadStatus();
-      if (status.success && status.state) {
-        setSteamlessDownloadState(status.state);
-        if (status.state.status === "done") {
-          setSteamlessInstalled(true);
-          toast(t("steamlessDownloaded"), gameName);
-        } else if (status.state.status === "error") {
-          toast(t("toastError"), status.state.error || "", 5000);
-        }
-      }
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [steamlessDownloadState]);
-
-  // Poll Steamless status
-  useEffect(() => {
-    if (!steamlessState || steamlessState.status !== "running") return;
-    const interval = setInterval(async () => {
-      const status = await getSteamlessStatus();
-      if (status.success && status.state) {
-        setSteamlessState(status.state);
-        if (status.state.status === "done") {
-          const count = status.state.successCount || 0;
-          const total = status.state.total || 0;
-          if (count > 0) {
-            toast(t("removeDrmDone", count, total), gameName);
-          } else {
-            toast(t("removeDrmNoDrm"), gameName, 4000);
-          }
-        }
-      }
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [steamlessState]);
-
-  const doStartDownload = async (libraryPath: string = "") => {
-    const result = await startDownload(appid, libraryPath);
-    if (result.success) {
+  const handleDownload = async () => {
+    const r = await startDownload(appid);
+    if (r.success) {
       setDownloadState({ status: "queued", bytesRead: 0, totalBytes: 0 });
       toast(t("toastDownloadStarted"), gameName, 2000);
     } else {
-      toast(t("toastError"), result.error || t("failedToStartDownload"), 4000);
+      toast(t("toastError"), r.error || t("failedToStartDownload"), 4000);
     }
-  };
-
-  const handleDownload = () => {
-    if (!installPath && steamLibraries.length > 1) {
-      showLibraryPicker(steamLibraries, (libraryPath) => {
-        doStartDownload(libraryPath);
-      });
-      return;
-    }
-    doStartDownload();
   };
 
   const handleCancel = async () => {
@@ -325,20 +168,35 @@ export function GameDetail({ appid }: GameDetailProps) {
     setDownloadState((prev: any) => ({ ...prev, status: "cancelled" }));
   };
 
+  const handleCheckUpdate = async () => {
+    setUpdateStatus("checking");
+    const r = await checkGameUpdate(appid);
+    if (!r.success) {
+      setUpdateStatus(null);
+      toast(t("toastUpdateCheckFailed"), r.error || "", 4000);
+    } else if (r.updateAvailable) {
+      setUpdateStatus("available");
+      toast(t("toastUpdateAvailable"), t("toastDepotsChanged", (r.changes || []).length), 5000);
+    } else {
+      setUpdateStatus("uptodate");
+      toast(t("toastUpToDate"), t("toastIsUpToDate", gameName));
+    }
+  };
+
   const handleToggleFakeAppId = async () => {
     if (fakeAppId) {
       await removeFakeAppId(appid);
       setFakeAppId(false);
-      toast(t("toastFakeAppIdRemoved"), gameName);
+      toast(t("toastFakeAppIdRemoved"));
+      return;
+    }
+    const id = parseInt(fakeIdValue, 10) || 480;
+    const r = await addFakeAppId(appid, id);
+    if (r.success) {
+      setFakeAppId(true);
+      toast(t("toastFakeAppIdAdded", id));
     } else {
-      const id = parseInt(fakeIdValue, 10) || 480;
-      const result = await addFakeAppId(appid, id);
-      if (result.success) {
-        setFakeAppId(true);
-        toast(t("toastFakeAppIdAdded", id), gameName);
-      } else {
-        toast(t("toastError"), result.message || result.error || "", 4000);
-      }
+      toast(t("toastError"), r.message || r.error || "", 4000);
     }
   };
 
@@ -346,15 +204,15 @@ export function GameDetail({ appid }: GameDetailProps) {
     if (hasToken) {
       await removeGameToken(appid);
       setHasToken(false);
-      toast(t("toastTokenRemoved"), gameName);
+      toast(t("toastTokenRemoved"));
+      return;
+    }
+    const r = await addGameToken(appid);
+    if (r.success) {
+      setHasToken(true);
+      toast(t("toastTokenAdded"));
     } else {
-      const result = await addGameToken(appid);
-      if (result.success) {
-        setHasToken(true);
-        toast(t("toastTokenAdded"), gameName);
-      } else {
-        toast(t("toastError"), result.message || result.error || "", 4000);
-      }
+      toast(t("toastError"), r.message || r.error || "", 4000);
     }
   };
 
@@ -363,772 +221,369 @@ export function GameDetail({ appid }: GameDetailProps) {
       await removeGameDlcs(appid);
       setHasDlcs(false);
       setDlcCount(0);
-      toast(t("toastDlcsRemoved"), gameName);
-    } else {
-      setBusy("dlcs");
-      toast(t("fetchingDlcs"), gameName, 2000);
-      const result = await addGameDlcs(appid);
-      setBusy("");
-      if (result.success) {
-        if (result.skipped) {
-          setHasDlcs(false);
-          toast(t("toastDlcsNoneFound"), gameName, 4000);
-        } else {
-          setHasDlcs(true);
-          if (result.count) setDlcCount(result.count);
-          toast(t("toastDlcsAdded", result.count || 0), gameName);
-        }
-      } else {
-        toast(t("toastError"), result.message || result.error || "", 4000);
-      }
-    }
-  };
-
-  const handleCheckFixes = async () => {
-    setBusy("fixes");
-    const result = await checkForFixes(appid);
-    setBusy("");
-    if (result.success) {
-      setFixes(result);
-      const hasAny = result.genericFix?.available || result.onlineFix?.available;
-      toast(
-        hasAny ? t("toastFixesFound") : t("toastNoFixes"),
-        gameName,
-      );
-    } else {
-      toast(t("toastError"), result.error || t("failedToCheck"), 4000);
-    }
-  };
-
-  const handleApplyFix = async (url: string, fixType: string) => {
-    if (!installPath) {
-      toast(t("toastError"), t("installPathNotFound"), 4000);
+      toast(t("toastDlcsRemoved"));
       return;
     }
-    const result = await applyGameFix(
-      appid,
-      url,
-      installPath,
-      fixType,
-      gameName,
-    );
-    if (result.success) {
-      setFixStatus({ status: "queued" });
-    }
-  };
-
-  const handleCancelFix = async () => {
-    await cancelApplyFix(appid);
-    setFixStatus((prev: any) => ({ ...prev, status: "cancelled" }));
-  };
-
-  const handleRemoveFix = async (fixDate?: string) => {
-    setBusy("unfix");
-    toast(t("toastFixRemoving"), gameName, 2000);
-    const result = await unfixGame(appid, installPath, fixDate || "");
-    if (result.success) {
-      // Poll unfix status
-      const poll = setInterval(async () => {
-        const status = await getUnfixStatus(appid);
-        if (status.success && status.state) {
-          if (status.state.status === "done") {
-            clearInterval(poll);
-            setBusy("");
-            toast(t("toastFixRemoved", status.state.filesRemoved || 0), gameName);
-            loadInstalledFixes();
-          } else if (status.state.status === "failed") {
-            clearInterval(poll);
-            setBusy("");
-            toast(t("toastError"), status.state.error || "", 4000);
-          }
-        }
-      }, 500);
-      // Safety timeout
-      setTimeout(() => { clearInterval(poll); setBusy(""); }, 30000);
+    setBusy("dlcs");
+    const r = await addGameDlcs(appid);
+    setBusy("");
+    if (!r.success) {
+      toast(t("toastError"), r.message || r.error || "", 4000);
+    } else if (r.skipped) {
+      toast(t("toastDlcsNoneFound"), gameName, 4000);
     } else {
-      setBusy("");
-      toast(t("toastError"), result.error || "", 4000);
+      setHasDlcs(true);
+      if (r.count) setDlcCount(r.count);
+      toast(t("toastDlcsAdded", r.count || 0));
     }
   };
 
   const handleNativeFix = async () => {
-    if (!installPath) {
-      toast(t("toastError"), t("installPathNotFound"), 4000);
-      return;
-    }
-    const result = await applyLinuxNativeFix(installPath);
-    if (result.success) {
-      toast(t("toastNativeFixApplied", result.count || 0), gameName);
-    } else {
-      toast(t("toastError"), result.error || "", 4000);
-    }
+    if (!installPath) return toast(t("toastError"), t("installPathNotFound"), 4000);
+    const r = await applyLinuxNativeFix(installPath);
+    if (r.success) toast(t("toastNativeFixApplied", r.count || 0));
+    else toast(t("toastError"), r.error || "", 4000);
   };
 
-  const handleCheckUpdate = async () => {
-    setUpdateStatus("checking");
-    toast(t("toastCheckingUpdates"), gameName, 2000);
-    const result = await checkGameUpdate(appid);
-    if (result.success) {
-      if (result.updateAvailable) {
-        setUpdateStatus("available");
-        const changeCount = (result.changes || []).length;
-        toast(t("toastUpdateAvailable"), t("toastDepotsChanged", changeCount), 5000);
-      } else {
-        setUpdateStatus("uptodate");
-        toast(t("toastUpToDate"), t("toastIsUpToDate", gameName));
-      }
-    } else {
-      setUpdateStatus(null);
-      toast(t("toastUpdateCheckFailed"), result.error || "", 4000);
-    }
-  };
-
-  const handleToggleGoldberg = async () => {
-    if (!installPath) {
-      toast(t("toastError"), t("installPathNotFound"), 4000);
-      return;
-    }
-    if (goldbergApplied) {
-      setBusy("goldberg");
-      const result = await removeGoldberg(installPath, appid);
-      setBusy("");
-      if (result.success) {
-        setGoldbergApplied(false);
-        toast(t("toastGoldbergRemoved"), gameName);
-      } else {
-        toast(t("toastError"), result.message || result.error || "", 4000);
-      }
-    } else {
-      setBusy("goldberg");
-      const result = await applyGoldberg(installPath, appid);
-      setBusy("");
-      if (result.success) {
-        setGoldbergApplied(true);
-        toast(t("toastGoldbergApplied"), gameName);
-      } else {
-        toast(t("toastError"), result.message || result.error || "", 4000);
-      }
-    }
+  const runBusy = async (key: string, action: () => Promise<any>, okTitle: string) => {
+    setBusy(key);
+    const r = await action();
+    setBusy("");
+    if (r.success) toast(okTitle);
+    else toast(t("toastError"), r.error || "", 4000);
   };
 
   const handleGenerateAchievements = async () => {
-    const result = await generateAchievements(appid);
-    if (result.success) {
+    const r = await generateAchievements(appid);
+    if (r.success) {
       setAchievementStatus("generating");
-      setAchievementGenState({ status: "running", progress: "Starting..." });
+      setAchievementGenState({ status: "running", progress: "" });
     } else {
-      toast(t("toastError"), result.error || t("toastAchievementsFailed"), 4000);
+      toast(t("toastError"), r.error || t("toastAchievementsFailed"), 4000);
     }
   };
 
   const handleDownloadSlscheevo = async () => {
     setBusy("slscheevo");
-    const result = await downloadSlscheevo();
-    if (result.success) {
-      const poll = setInterval(async () => {
-        const status = await getSlscheevoDownloadStatus();
-        if (status.success && status.state) {
-          if (status.state.status === "done") {
-            clearInterval(poll);
-            setBusy("");
-            // Refresh status to get binaryPath
-            const achResult = await checkAchievementsStatus(appid);
-            if (achResult.success) {
-              setAchievementStatus(achResult.status);
-              if (achResult.binaryPath) setSlscheevoBinaryPath(achResult.binaryPath);
-            } else {
-              setAchievementStatus("not_configured");
-            }
-            toast(t("toastSlscheevoInstalled"), gameName);
-          } else if (status.state.status === "error") {
-            clearInterval(poll);
-            setBusy("");
-            toast(t("toastSlscheevoDownloadFailed"), status.state.error || "", 5000);
-          }
-        }
-      }, 1000);
-      setTimeout(() => { clearInterval(poll); setBusy(""); }, 120000);
-    } else {
+    const r = await downloadSlscheevo();
+    if (!r.success) {
       setBusy("");
-      toast(t("toastError"), result.error || "", 4000);
+      return toast(t("toastError"), r.error || "", 4000);
     }
-  };
-
-  const handleDownloadSteamless = async () => {
-    const result = await downloadSteamless();
-    if (result.success) {
-      setSteamlessDownloadState({ status: "downloading", progress: "Starting..." });
-    } else {
-      toast(t("toastError"), result.error || "", 4000);
-    }
-  };
-
-  const handleRunSteamless = async () => {
-    if (!installPath) {
-      toast(t("toastError"), t("installPathNotFound"), 4000);
-      return;
-    }
-    const result = await runSteamless(installPath);
-    if (result.success) {
-      setSteamlessState({ status: "running", total: result.total, processed: 0, current: "" });
-    } else {
-      toast(t("toastError"), result.error || "", 4000);
-    }
-  };
-
-  const handleReconfigureSls = async () => {
-    setBusy("sls_reconfig");
-    const result = await reconfigureSlssteam(appid);
-    setBusy("");
-    if (result.success) {
-      toast(t("toastSlsReconfigured"), gameName);
-    } else {
-      toast(t("toastError"), result.error || "Failed", 4000);
-    }
-  };
-
-  const handleRepairAcf = async () => {
-    setBusy("acf");
-    const result = await repairAppmanifest(appid);
-    setBusy("");
-    if (result.success) {
-      toast(t("toastAcfRepaired"), gameName);
-    } else {
-      toast(t("toastError"), result.error || t("repairFailed"), 4000);
-    }
-  };
-
-  const handleUninstall = async () => {
-    if (!confirmUninstall) {
-      setConfirmUninstall(true);
-      setTimeout(() => setConfirmUninstall(false), 5000);
-      return;
-    }
-    setConfirmUninstall(false);
-    setBusy("uninstall");
-    const result = await uninstallGameFull(appid, removeCompatdata);
-    setBusy("");
-    if (result.success) {
-      setHasLua(false);
-      setFakeAppId(false);
-      setHasToken(false);
-      setHasDlcs(false);
-      const removed = result.removed || [];
-      const hasFiles = removed.includes("game_files");
-      const errors = result.errors || [];
-      if (errors.length > 0) {
-        toast(t("toastUninstalled"), t("uninstallWarnings", errors.join(", ")), 5000);
-      } else if (!hasFiles) {
-        toast(t("toastUninstalled"), t("configRemoved"));
-      } else {
-        toast(t("toastUninstalled"), t("gameFullyUninstalled"));
+    const poll = setInterval(async () => {
+      const s = await getSlscheevoDownloadStatus();
+      const st = s?.state?.status;
+      if (st === "done") {
+        clearInterval(poll);
+        setBusy("");
+        const a = await loadAchievements();
+        if (!a.success) setAchievementStatus("not_configured");
+        toast(t("toastSlscheevoInstalled"));
+      } else if (st === "error") {
+        clearInterval(poll);
+        setBusy("");
+        toast(t("toastSlscheevoDownloadFailed"), s.state.error || "", 5000);
       }
-      setTimeout(() => Navigation.NavigateBack(), 1500);
-    } else {
-      toast(t("toastError"), result.error || t("failedToCheck"), 5000);
-    }
+    }, 1000);
+    setTimeout(() => {
+      clearInterval(poll);
+      setBusy("");
+    }, 120000);
   };
 
-  const isDownloading =
-    downloadState &&
-    !["done", "failed", "cancelled", undefined].includes(downloadState.status);
+  const doUninstall = async () => {
+    setBusy("uninstall");
+    const r = await uninstallGameFull(appid, removeCompatdata);
+    setBusy("");
+    if (!r.success) return toast(t("toastError"), r.error || t("failedToCheck"), 5000);
+    const errors = r.errors || [];
+    if (errors.length > 0) toast(t("toastUninstalled"), t("uninstallWarnings", errors.join(", ")), 5000);
+    else if (!(r.removed || []).includes("game_files")) toast(t("toastUninstalled"), t("configRemoved"));
+    else toast(t("toastUninstalled"), t("gameFullyUninstalled"));
+    setTimeout(() => Navigation.NavigateBack(), 1500);
+  };
 
-  const isFixInProgress =
-    fixStatus &&
-    !["done", "failed", "cancelled"].includes(fixStatus.status);
+  const confirmUninstall = () =>
+    showModal(
+      <ConfirmModal
+        strTitle={t("fullUninstall")}
+        strDescription={`${t("uninstallWillRemove")} ${[
+          t("uninstallItemFiles"),
+          t("uninstallItemLua"),
+          t("uninstallItemManifest"),
+          t("uninstallItemDepots"),
+          t("uninstallItemSteamConfig"),
+          ...(removeCompatdata ? [t("deleteCompatdata")] : []),
+        ].join(", ")}.`}
+        strOKButtonText={t("fullUninstall")}
+        strCancelButtonText={t("cancel")}
+        bDestructiveWarning
+        onOK={doUninstall}
+      />,
+    );
 
-  const fixStatusLabel = (() => {
-    if (!fixStatus) return "";
-    if (fixStatus.status === "downloading") return t("statusDownloading");
-    if (fixStatus.status === "extracting") return t("extracting");
-    if (fixStatus.status === "queued") return t("statusQueued");
-    return fixStatus.status;
-  })();
+  const downloading = isActive(downloadState?.status);
+  const pct = downloadPercent(downloadState);
+  const state = hasLua ? (installPath ? "installed" : "manifestOnly") : "notInstalled";
 
-  const dlcLabel = hasDlcs
-    ? `${t("removeDlcs")}${dlcCount > 0 ? ` (${dlcCount})` : ""}`
-    : `${t("addDlcs")}${dlcCount > 0 ? ` (${dlcCount} ${t("found")})` : ""}`;
+  const sourceLines =
+    Array.isArray(downloadState?.sources) &&
+    downloadState.sources.map((s: any) => {
+      const why =
+        s.status === "unauthorized"
+          ? t("sourceUnauthorized")
+          : s.status === "locked"
+            ? s.error === "missing_cookie"
+              ? t("sourceLockedCookie")
+              : t("sourceLockedKey")
+            : s.status === "daily_limit" || s.status === "quota_exhausted"
+              ? t("sourceDailyLimit")
+              : s.status === "rate_limited"
+                ? t("sourceRateLimited")
+                : s.status === "error"
+                  ? s.error
+                  : "";
+      const mark = s.status === "ok" ? "✓" : s.status === "missing" ? "—" : "✕";
+      return `${mark} ${s.name}${why ? ` (${why})` : ""}`;
+    });
 
-  return (
-    <>
-      <PanelSection title={gameName}>
-        <PanelSectionRow>
-          <div style={{ fontSize: "13px", color: "#8b929a" }}>
-            AppID: {appid}
-          </div>
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <div
-            style={{
-              fontSize: "13px",
-              color: hasLua ? (installPath ? "#00cc00" : "#ffaa00") : "#666",
-            }}
-          >
-            Status:{" "}
-            {hasLua
-              ? installPath
-                ? t("installed")
-                : t("manifestOnly")
-              : t("notInstalled")}
-            {gameSize > 0 && ` — ${formatSize(gameSize)}`}
-          </div>
-        </PanelSectionRow>
-        {installPath && (
-          <PanelSectionRow>
-            <div
-              style={{
-                fontSize: "11px",
-                color: "#8b929a",
-                wordBreak: "break-all",
-              }}
-            >
-              {installPath}
-            </div>
-          </PanelSectionRow>
-        )}
-      </PanelSection>
-
-      {/* Download section */}
-      <PanelSection title={t("download")}>
-        {isDownloading ? (
+  // ---- Overview -----------------------------------------------------------
+  const overview = (
+    <Page>
+      <HeroHeader
+        appid={appid}
+        title={gameName}
+        subtitle={`AppID ${appid}`}
+        badges={
           <>
-            <PanelSectionRow>
-              <div style={{ fontSize: "12px", color: "#dcdedf" }}>
-                {downloadState.status === "depot_download"
-                  ? (downloadState.depotProgress || t("statusDownloadingGame"))
-                  : (<>
-                    {downloadState.currentApi && `API: ${downloadState.currentApi}`}
-                    {" — "}
-                    {downloadState.status === "downloading" ? t("statusDownloading")
-                      : downloadState.status === "processing" ? t("statusProcessing")
-                        : downloadState.status === "configuring" ? t("statusConfiguring")
-                          : downloadState.status === "installing" ? t("statusInstalling")
-                            : downloadState.status === "queued" ? t("statusQueued")
-                              : downloadState.status === "checking" ? `${t("statusChecking")} ${downloadState.currentApi || ""}...`
-                                : downloadState.status}
-                    {downloadState.speed > 0 &&
-                      ` — ${formatSpeed(downloadState.speed)}`}
-                  </>)
-                }
-              </div>
-            </PanelSectionRow>
-            {downloadState.status === "depot_download" && downloadState.depotPercent > 0 ? (
-              <PanelSectionRow>
-                <ProgressBar
-                  value={downloadState.depotPercent}
-                  max={100}
-                  label={t("statusDownloadingGame")}
+            <Badge tone={state === "installed" ? "ok" : state === "manifestOnly" ? "warn" : "neutral"}>{t(state)}</Badge>
+            {gameSize > 0 && <Badge>{formatBytes(gameSize)}</Badge>}
+            {downloading && <Badge tone="accent">{statusLabel(t, downloadState.status)}</Badge>}
+            {installedFixes.length > 0 && <Badge tone="accent">{t("fixesInstalledCount", installedFixes.length)}</Badge>}
+            <ProtonDbBadge appid={appid} />
+          </>
+        }
+      />
+      {installPath && (
+        <Section>
+          {tab === "overview" && <SteamlessFix key={appid} appid={appid} installed />}
+          <InfoRow label={t("installFolder")} description={installPath} />
+        </Section>
+      )}
+      <Section title={t("secManifest")}>
+        {downloading ? (
+          <>
+            <Field
+              label={`${statusLabel(t, downloadState.status)}${downloadState.currentApi ? ` · ${downloadState.currentApi}` : ""}`}
+              description={
+                <>
+                  {sourceLines && sourceLines.map((l: string) => <div key={l}>{l}</div>)}
+                  {Array.isArray(downloadState.contributors) && downloadState.contributors.length > 0 && (
+                    <div>{t("mergedFrom", downloadState.contributors.join(", "))}</div>
+                  )}
+                </>
+              }
+              childrenLayout="below"
+              focusable={false}
+            >
+              {pct !== null && (
+                <Bar
+                  pct={pct}
+                  caption={
+                    <>
+                      <span>{`${formatBytes(downloadState.bytesRead || 0)} / ${formatBytes(downloadState.totalBytes)}`}</span>
+                      <span>{downloadState.speed > 0 ? formatSpeed(downloadState.speed) : `${pct}%`}</span>
+                    </>
+                  }
                 />
-              </PanelSectionRow>
-            ) : downloadState.status === "downloading" && downloadState.totalBytes > 0 ? (
-              <PanelSectionRow>
-                <ProgressBar
-                  value={downloadState.bytesRead || 0}
-                  max={downloadState.totalBytes}
-                  label={t("progress")}
-                />
-              </PanelSectionRow>
-            ) : null}
-            <ActionButton
-              label={t("cancelDownload")}
-              onClick={handleCancel}
-              variant="danger"
-            />
+              )}
+            </Field>
+            <ActionRow label={t("cancelDownload")} button={t("cancel")} onClick={handleCancel} tone="danger" />
           </>
         ) : (
           <>
-            <ActionButton
-              label={hasLua ? t("redownloadManifest") : t("downloadManifest")}
+            <ActionRow
+              label={t("secManifest")}
+              description={hasLua ? t("manifestRowOn") : t("manifestRowOff")}
+              button={hasLua ? t("redownloadManifest") : t("downloadManifest")}
               onClick={handleDownload}
-              variant="primary"
+              tone={hasLua ? undefined : "accent"}
             />
-            {hasLua && updateStatus === "available" ? (
-              <ActionButton
-                label={t("updateNow")}
-                onClick={handleDownload}
-                variant="primary"
-                description={t("redownloadDesc")}
-              />
-            ) : hasLua ? (
-              <ActionButton
-                label={
-                  updateStatus === "checking"
-                    ? t("checking")
+            {hasLua && (
+              <ActionRow
+                label={t("updatesRow")}
+                description={
+                  updateStatus === "available"
+                    ? t("redownloadDesc")
                     : updateStatus === "uptodate"
                       ? t("upToDate")
-                      : t("checkForUpdates")
+                      : t("updatesRowDesc")
                 }
-                onClick={handleCheckUpdate}
+                button={
+                  updateStatus === "checking" ? t("checking") : updateStatus === "available" ? t("updateNow") : t("checkNow")
+                }
+                onClick={updateStatus === "available" ? handleDownload : handleCheckUpdate}
                 disabled={updateStatus === "checking"}
+                tone={updateStatus === "available" ? "accent" : undefined}
               />
-            ) : null}
+            )}
           </>
-        )}
-        {downloadState?.status === "done" && (
-          <PanelSectionRow>
-            <div style={{ color: "#00cc00", fontSize: "12px" }}>
-              {t("downloadComplete")}
-            </div>
-          </PanelSectionRow>
         )}
         {downloadState?.status === "failed" && (
-          <PanelSectionRow>
-            <div style={{ color: "#ff4444", fontSize: "12px" }}>
-              {downloadState.error || t("downloadFailed")}
-            </div>
-          </PanelSectionRow>
+          <InfoRow label={t("downloadFailed")} description={formatDownloadError(t, downloadState.error)} />
         )}
-      </PanelSection>
-
-      {/* Game Management */}
-      <PanelSection title={t("gameManagement")}>
-        <PanelSectionRow>
-          <ToggleField
-            label={t("advancedOptions")}
-            checked={showAdvancedOptions}
-            onChange={setShowAdvancedOptions}
-            description={t("gameManagement")}
-          />
-        </PanelSectionRow>
-
-        {showAdvancedOptions && (
-          <>
-            <PanelSectionRow>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                <div style={{ flex: 1 }}>
-                  <TextField
-                    label="FakeAppId"
-                    value={fakeIdValue}
-                    onChange={(e: any) => setFakeIdValue(e?.target?.value ?? "480")}
-                    disabled={fakeAppId}
-                  />
-                </div>
-              </div>
-            </PanelSectionRow>
-            <ActionButton
-              label={
-                fakeAppId
-                  ? `${t("removeFakeAppId")} (${fakeIdValue})`
-                  : `${t("addFakeAppId")} (${fakeIdValue})`
-              }
-              onClick={handleToggleFakeAppId}
-            />
-            <ActionButton
-              label={hasToken ? t("removeToken") : t("addToken")}
-              onClick={handleToggleToken}
-            />
-            <ActionButton
-              label={busy === "dlcs" ? t("fetchingDlcs") : dlcLabel}
-              onClick={handleToggleDlcs}
-              disabled={busy === "dlcs"}
-            />
-            {installPath && (
-              <ActionButton
-                label={
-                  busy === "goldberg"
-                    ? (goldbergApplied ? t("removingGoldberg") : t("applyingGoldberg"))
-                    : (goldbergApplied ? t("removeGoldberg") : t("applyGoldberg"))
-                }
-                onClick={handleToggleGoldberg}
-                disabled={busy === "goldberg"}
-                description={
-                  goldbergApplied
-                    ? t("restoreOriginalDlls")
-                    : t("replaceWithGoldberg")
-                }
-              />
-            )}
-          </>
-        )}
-      </PanelSection>
-
-      {/* Achievements */}
-      <PanelSection title={t("achievements")}>
-        {achievementStatus === "not_installed" ? (
-          <>
-            <PanelSectionRow>
-              <div style={{ fontSize: "12px", color: "#8b929a" }}>
-                {t("achievementStatusNotInstalled")}
-              </div>
-            </PanelSectionRow>
-            <ActionButton
-              label={busy === "slscheevo" ? t("downloadingSlscheevo") : t("downloadSlscheevo")}
-              onClick={handleDownloadSlscheevo}
-              disabled={busy === "slscheevo"}
-            />
-          </>
-        ) : achievementStatus === "not_configured" ? (
-          <>
-            <PanelSectionRow>
-              <div style={{ fontSize: "12px", color: "#ffaa00" }}>
-                {t("achievementStatusNotConfigured")}
-              </div>
-            </PanelSectionRow>
-            <PanelSectionRow>
-              <div style={{ fontSize: "11px", color: "#8b929a" }}>
-                {t("slscheevoRunInTerminal")}
-              </div>
-            </PanelSectionRow>
-            {slscheevoBinaryPath && (
-              <PanelSectionRow>
-                <div style={{
-                  fontSize: "10px",
-                  color: "#b8bcbf",
-                  fontFamily: "monospace",
-                  background: "#1a1d23",
-                  padding: "6px 8px",
-                  borderRadius: "4px",
-                  wordBreak: "break-all",
-                }}>
-                  {t("slscheevoPath",
-                    slscheevoBinaryPath.substring(0, slscheevoBinaryPath.lastIndexOf("/")),
-                    slscheevoBinaryPath.substring(slscheevoBinaryPath.lastIndexOf("/") + 1),
-                  )}
-                </div>
-              </PanelSectionRow>
-            )}
-          </>
-        ) : achievementStatus === "generating" ? (
-          <PanelSectionRow>
-            <div style={{ fontSize: "12px", color: "#1a9fff" }}>
-              {achievementGenState?.progress || t("achievementStatusGenerating")}
-            </div>
-          </PanelSectionRow>
-        ) : achievementStatus === "generated" ? (
-          <>
-            <PanelSectionRow>
-              <div style={{ fontSize: "12px", color: "#00cc00" }}>
-                {t("achievementStatusGenerated")}
-              </div>
-            </PanelSectionRow>
-            <ActionButton
-              label={t("generateAchievements")}
-              onClick={handleGenerateAchievements}
-              description={t("achievementStatusGenerated")}
-            />
-          </>
-        ) : achievementStatus === "ready" ? (
-          <>
-            <PanelSectionRow>
-              <div style={{ fontSize: "12px", color: "#dcdedf" }}>
-                {t("achievementStatusReady")}
-              </div>
-            </PanelSectionRow>
-            <ActionButton
-              label={t("generateAchievements")}
-              onClick={handleGenerateAchievements}
-            />
-          </>
-        ) : null}
-      </PanelSection>
-
-      {/* Fixes */}
-      <PanelSection title={t("fixes")}>
-        <ActionButton
-          label={busy === "fixes" ? t("checkingForFixes") : t("checkForFixes")}
-          onClick={handleCheckFixes}
-          disabled={busy === "fixes"}
-        />
-        {fixes && (
-          <>
-            {fixes.genericFix?.available && (
-              <ActionButton
-                label={t("applyGenericFix")}
-                onClick={() =>
-                  handleApplyFix(fixes.genericFix.url, "Generic Fix")
-                }
-                variant="primary"
-                disabled={!!isFixInProgress}
-              />
-            )}
-            {fixes.onlineFix?.available && (
-              <ActionButton
-                label={t("applyOnlineFix")}
-                onClick={() =>
-                  handleApplyFix(fixes.onlineFix.url, "Online Fix (Unsteam)")
-                }
-                variant="primary"
-                disabled={!!isFixInProgress}
-              />
-            )}
-            {!fixes.genericFix?.available && !fixes.onlineFix?.available && (
-              <PanelSectionRow>
-                <div style={{ color: "#8b929a", fontSize: "12px" }}>
-                  {t("noFixesAvailable")}
-                </div>
-              </PanelSectionRow>
-            )}
-          </>
-        )}
-        {isFixInProgress && (
-          <>
-            <PanelSectionRow>
-              <ProgressBar
-                value={fixStatus.bytesRead || 0}
-                max={fixStatus.totalBytes || 1}
-                label={fixStatusLabel}
-              />
-            </PanelSectionRow>
-            <ActionButton
-              label={t("cancelFix")}
-              onClick={handleCancelFix}
-              variant="danger"
-            />
-          </>
-        )}
-        <ActionButton
-          label={t("applyLinuxNativeFix")}
-          onClick={handleNativeFix}
-        />
-        {!steamlessInstalled ? (
-          <ActionButton
-            label={
-              steamlessDownloadState?.status === "downloading"
-                ? t("downloadingSteamless")
-                : t("downloadSteamless")
-            }
-            onClick={handleDownloadSteamless}
-            disabled={steamlessDownloadState?.status === "downloading" || !steamlessDotnet}
-            description={
-              !steamlessDotnet
-                ? t("steamlessDotnetRequired")
-                : (steamlessDownloadState?.progress || t("removeDrmSteamlessDesc"))
-            }
-          />
-        ) : installPath ? (
-          <ActionButton
-            label={
-              steamlessState?.status === "running"
-                ? t("removeDrmRunning", steamlessState.processed || 0, steamlessState.total || 0)
-                : t("removeDrmSteamless")
-            }
-            onClick={handleRunSteamless}
-            disabled={steamlessState?.status === "running"}
-            description={
-              steamlessState?.status === "done"
-                ? t("removeDrmDone", steamlessState.successCount || 0, steamlessState.total || 0)
-                : t("removeDrmSteamlessDesc")
-            }
-          />
-        ) : null}
-        <ActionButton
-          label={busy === "sls_reconfig" ? t("reconfiguringSls") : t("reconfigureSls")}
-          onClick={handleReconfigureSls}
-          disabled={busy === "sls_reconfig"}
-          description={t("reconfigureSlsDesc")}
-        />
-        <ActionButton
-          label={busy === "acf" ? t("repairingAcf") : t("repairAppmanifest")}
-          onClick={handleRepairAcf}
-          disabled={busy === "acf"}
-          description={t("regeneratesAcf")}
-        />
-      </PanelSection>
-
-      {/* Installed Fixes */}
-      {installedFixes.length > 0 && (
-        <PanelSection title={t("installedFixes")}>
-          {installedFixes.map((fix, idx) => (
-            <PanelSectionRow key={idx}>
-              <div>
-                <div style={{ fontSize: "12px", color: "#dcdedf" }}>
-                  {fix.fixType} — {t("fixFiles", fix.filesCount)}
-                </div>
-                <div style={{ fontSize: "11px", color: "#8b929a" }}>
-                  {t("fixApplied", fix.date)}
-                </div>
-              </div>
-            </PanelSectionRow>
-          ))}
-          {installedFixes.length === 1 ? (
-            <ActionButton
-              label={busy === "unfix" ? t("toastFixRemoving") : t("removeFix")}
-              onClick={() => handleRemoveFix(installedFixes[0].date)}
-              variant="danger"
-              disabled={busy === "unfix"}
-            />
-          ) : (
-            <>
-              {installedFixes.map((fix, idx) => (
-                <ActionButton
-                  key={idx}
-                  label={
-                    busy === "unfix"
-                      ? t("toastFixRemoving")
-                      : `${t("removeFix")} — ${fix.fixType}`
-                  }
-                  onClick={() => handleRemoveFix(fix.date)}
-                  variant="danger"
-                  disabled={busy === "unfix"}
-                />
-              ))}
-              <ActionButton
-                label={busy === "unfix" ? t("toastFixRemoving") : t("removeAllFixes")}
-                onClick={() => handleRemoveFix()}
-                variant="danger"
-                disabled={busy === "unfix"}
-              />
-            </>
-          )}
-        </PanelSection>
+        {!downloading && <SourceAvailability appid={appid} />}
+      </Section>
+      {hasLua && !downloading && state !== "installed" && (
+        <Section title={t("nativeSteamInstall")}>
+          <NativeInstall appid={appid} />
+        </Section>
       )}
+    </Page>
+  );
 
-      {/* Uninstall */}
-      <PanelSection title={t("dangerZone")}>
-        {/* What will be removed */}
-        <div style={{
-          background: "rgba(220, 50, 50, 0.07)",
-          border: "1px solid rgba(220, 50, 50, 0.25)",
-          borderRadius: "6px",
-          padding: "10px 14px",
-          marginBottom: "4px",
-        }}>
-          <div style={{ fontSize: "11px", fontWeight: 600, color: "#e07070", marginBottom: "6px", textTransform: "uppercase", letterSpacing: "0.05em" }}>
-            {t("uninstallWillRemove")}
-          </div>
-          {[
-            t("uninstallItemFiles"),
-            t("uninstallItemLua"),
-            t("uninstallItemManifest"),
-            t("uninstallItemDepots"),
-            t("uninstallItemSteamConfig"),
-          ].map((item, i) => (
-            <div key={i} style={{ display: "flex", alignItems: "center", gap: "7px", fontSize: "12px", color: "#bbb", lineHeight: "1.9" }}>
-              <span style={{ color: "#e07070", fontSize: "10px" }}>✕</span>
-              {item}
-            </div>
-          ))}
-        </div>
-
-        <PanelSectionRow>
-          <ToggleField
-            label={t("removeProtonPrefix")}
-            description={t("deleteCompatdata")}
-            checked={removeCompatdata}
-            onChange={setRemoveCompatdata}
+  // ---- Fixes --------------------------------------------------------------
+  const fixes = (
+    <Page>
+      <Section title={t("fixes")}>
+        {tab === "fixes" && <SteamlessFix key={appid} appid={appid} installed={!!installPath} />}
+        {installedFixes.map((f, i) => (
+          <InfoRow
+            key={i}
+            label={f.fixType}
+            description={`${f.date}${f.filesCount > 0 ? ` · ${t("fixFilesCount", f.filesCount)}` : ""}`}
           />
-        </PanelSectionRow>
-
-        <ActionButton
-          label={
-            busy === "uninstall"
-              ? t("uninstalling")
-              : confirmUninstall
-                ? t("confirmFullUninstall")
-                : t("fullUninstall")
-          }
-          onClick={handleUninstall}
-          variant="danger"
-          disabled={busy === "uninstall"}
-          description={confirmUninstall ? t("clickToConfirm") : undefined}
+        ))}
+        <ActionRow
+          label={t("openFixes")}
+          description={installedFixes.length ? t("fixesInstalledCount", installedFixes.length) : t("openFixesDesc")}
+          button={t("open")}
+          onClick={() => Navigation.Navigate(`${ROUTE_GAME_FIXES}/${appid}`)}
+          tone="accent"
         />
-      </PanelSection>
+      </Section>
+      <Section title={t("gameTools")}>
+        <ActionRow
+          label={t("applyLinuxNativeFix")}
+          description={installPath ? t("applyLinuxNativeFixDesc") : t("installPathNotFound")}
+          button={t("apply")}
+          onClick={handleNativeFix}
+          disabled={!installPath}
+        />
+      </Section>
+    </Page>
+  );
 
-      <PanelSection>
-        <ButtonItem layout="below" onClick={() => Navigation.NavigateBack()}>
-          {t("back")}
-        </ButtonItem>
-      </PanelSection>
-    </>
+  // ---- Achievements -------------------------------------------------------
+  const achievements = (
+    <Page>
+      <Section title={t("achievements")}>
+        {achievementStatus === "not_installed" && (
+          <ActionRow
+            label="SLScheevo"
+            description={t("achievementStatusNotInstalled")}
+            button={busy === "slscheevo" ? t("downloadingSlscheevo") : t("downloadSlscheevo")}
+            onClick={handleDownloadSlscheevo}
+            disabled={busy === "slscheevo"}
+            tone="accent"
+          />
+        )}
+        {achievementStatus === "not_configured" && (
+          <SlscheevoLogin key={appid} appid={appid} onComplete={loadAchievements} />
+        )}
+        {achievementStatus === "generating" && (
+          <InfoRow label={t("achievementStatusGenerating")} description={achievementGenState?.progress || ""} />
+        )}
+        {(achievementStatus === "generated" || achievementStatus === "ready") && (
+          <ActionRow
+            label={t("generateAchievements")}
+            description={achievementStatus === "generated" ? t("achievementStatusGenerated") : t("achievementStatusReady")}
+            button={achievementStatus === "generated" ? t("regenerate") : t("generate")}
+            onClick={handleGenerateAchievements}
+          />
+        )}
+      </Section>
+    </Page>
+  );
+
+  // ---- Advanced -----------------------------------------------------------
+  const advanced = (
+    <Page>
+      <Section title="SLSsteam">
+        <ToggleField
+          label="FakeAppId"
+          description={t("fakeAppIdDesc", fakeIdValue || "480")}
+          checked={fakeAppId}
+          onChange={handleToggleFakeAppId}
+        />
+        {!fakeAppId && (
+          <TextField
+            label={t("fakeAppIdValue")}
+            value={fakeIdValue}
+            mustBeNumeric
+            onChange={(e: any) => setFakeIdValue(e?.target?.value ?? "480")}
+          />
+        )}
+        <ToggleField label={t("tokenRow")} description={t("tokenDesc")} checked={hasToken} onChange={handleToggleToken} />
+        <ToggleField
+          label="DLC"
+          description={busy === "dlcs" ? t("fetchingDlcs") : hasDlcs && dlcCount > 0 ? t("dlcsDescCount", dlcCount) : t("dlcsDesc")}
+          checked={hasDlcs}
+          disabled={busy === "dlcs"}
+          onChange={handleToggleDlcs}
+        />
+      </Section>
+      {hasLua && <ManifestPins appid={appid} toast={(title, body) => toast(title, body)} />}
+      <Section title={t("maintenance")}>
+        <ActionRow
+          label={t("reconfigureSls")}
+          description={t("reconfigureSlsDesc")}
+          button={busy === "sls_reconfig" ? t("reconfiguringSls") : t("run")}
+          onClick={() => runBusy("sls_reconfig", () => reconfigureSlssteam(appid), t("toastSlsReconfigured"))}
+          disabled={busy === "sls_reconfig"}
+        />
+        <ActionRow
+          label={t("repairAppmanifest")}
+          description={t("regeneratesAcf")}
+          button={busy === "acf" ? t("repairingAcf") : t("repair")}
+          onClick={() => runBusy("acf", () => repairAppmanifest(appid), t("toastAcfRepaired"))}
+          disabled={busy === "acf"}
+        />
+      </Section>
+      <Section title={t("dangerZone")}>
+        <ToggleField
+          label={t("removeProtonPrefix")}
+          description={t("deleteCompatdata")}
+          checked={removeCompatdata}
+          onChange={setRemoveCompatdata}
+        />
+        <ActionRow
+          label={t("fullUninstall")}
+          description={t("uninstallDesc")}
+          button={busy === "uninstall" ? t("uninstalling") : t("uninstall")}
+          onClick={confirmUninstall}
+          disabled={busy === "uninstall"}
+          tone="danger"
+        />
+      </Section>
+    </Page>
+  );
+
+  return (
+    // overflow: clip, not hidden: the tab sliding in from the right must not
+    // make Steam scroll the whole window sideways (it shifts the top bar too).
+    <div style={{ marginTop: "40px", height: "calc(100% - 40px)", background: "#0e141b", overflow: "clip" }}>
+      <Tabs
+        activeTab={tab}
+        onShowTab={setTab}
+        autoFocusContents
+        tabs={[
+          { id: "overview", title: t("tabOverview"), content: overview },
+          { id: "fixes", title: t("fixes"), content: fixes },
+          { id: "achievements", title: t("achievements"), content: achievements },
+          { id: "advanced", title: t("advancedOptions"), content: advanced },
+        ]}
+      />
+    </div>
   );
 }

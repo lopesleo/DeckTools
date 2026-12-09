@@ -1,141 +1,84 @@
-import { useEffect, useState } from "react";
-import {
-  PanelSection,
-  PanelSectionRow,
-  ButtonItem,
-  TextField,
-  Navigation,
-} from "@decky/ui";
+import { useEffect, useRef, useState } from "react";
+import { ButtonItem, Navigation, PanelSection, PanelSectionRow, TextField } from "@decky/ui";
 import { toaster } from "@decky/api";
-import { ProgressBar } from "../components/ProgressBar";
-import {
-  getDownloadStatus,
-  cancelDownload,
-  startWorkshopDownload,
-  getWorkshopDownloadStatus,
-  cancelWorkshopDownload,
-  startDownload,
-} from "../api";
-import { useT } from "../i18n";
+import { cancelDownload, getActiveDownloads, getDownloadStatus, startDownload } from "../api";
+import { formatDownloadError, useT } from "../i18n";
+import { Meter, Note, ScrollPage } from "../components/ui";
+import { downloadPercent, statusLabel, TERMINAL } from "../downloadUi";
+import { C, formatBytes } from "../theme";
 
-interface ActiveDownload {
-  appid: number;
-  status: string;
-  bytesRead: number;
-  totalBytes: number;
-  currentApi?: string;
-  error?: string;
-}
+const toast = (title: string, body?: string, duration = 3000) => toaster.toast({ title, body: body || "", duration });
 
+/** Manifest downloads: the ones running now, plus a manual AppID field. */
 export function Downloads() {
   const t = useT();
-  const [downloads, setDownloads] = useState<ActiveDownload[]>([]);
-  const [workshopState, setWorkshopState] = useState<any>(null);
+  const [downloads, setDownloads] = useState<Record<number, any>>({});
   const [manualAppId, setManualAppId] = useState("");
-  const [workshopAppId, setWorkshopAppId] = useState("");
-  const [workshopPubfileId, setWorkshopPubfileId] = useState("");
+  const tracked = useRef<Set<number>>(new Set());
 
-  const toast = (title: string, body?: string, duration = 3000) =>
-    toaster.toast({ title, body: body || "", duration });
-
-  const statusLabel = (status: string): string => {
-    if (status === "downloading") return t("statusDownloading");
-    if (status === "checking") return t("statusChecking");
-    if (status === "processing") return t("statusProcessing");
-    if (status === "configuring") return t("statusConfiguring");
-    if (status === "depot_download") return t("statusDownloadingGame");
-    if (status === "installing") return t("statusInstalling");
-    if (status === "queued") return t("statusQueued");
-    if (status === "done") return t("downloadComplete");
-    if (status === "failed") return t("downloadFailed");
-    if (status === "cancelled") return t("downloadCancelled");
-    return status;
-  };
-
-  // Poll active downloads
   useEffect(() => {
-    const interval = setInterval(async () => {
-      const ws = await getWorkshopDownloadStatus();
-      if (ws && ws.status !== "idle") {
-        setWorkshopState(ws);
-      } else {
-        setWorkshopState(null);
+    const tick = async () => {
+      const r = await getActiveDownloads();
+      for (const id of Object.keys(r?.downloads || {})) tracked.current.add(parseInt(id, 10));
+      const next: Record<number, any> = {};
+      for (const appid of tracked.current) {
+        const s = await getDownloadStatus(appid);
+        if (s.success && s.state && Object.keys(s.state).length) next[appid] = s.state;
       }
-    }, 2000);
-    return () => clearInterval(interval);
+      setDownloads(next);
+    };
+    tick();
+    const id = setInterval(tick, 1500);
+    return () => clearInterval(id);
   }, []);
 
   const handleManualDownload = async () => {
     const appid = parseInt(manualAppId, 10);
-    if (!appid || isNaN(appid)) {
-      toast(t("toastError"), t("enterValidAppId"), 3000);
-      return;
-    }
-    const result = await startDownload(appid);
-    if (result.success) {
-      setDownloads((prev: ActiveDownload[]) => [
-        ...prev.filter((d: ActiveDownload) => d.appid !== appid),
-        { appid, status: "queued", bytesRead: 0, totalBytes: 0 },
-      ]);
-      setManualAppId("");
-      toast(t("toastDownloadStarted"), `AppID: ${appid}`, 2000);
-    } else {
-      toast(t("toastError"), result.error || t("downloadFailed"), 4000);
-    }
+    if (!appid) return toast(t("toastError"), t("enterValidAppId"));
+    const r = await startDownload(appid);
+    if (!r.success) return toast(t("toastError"), r.error || t("downloadFailed"), 4000);
+    tracked.current.add(appid);
+    setDownloads((d) => ({ ...d, [appid]: { status: "queued" } }));
+    setManualAppId("");
+    toast(t("toastDownloadStarted"), `AppID ${appid}`, 2000);
   };
 
-  const handleWorkshopDownload = async () => {
-    const appid = parseInt(workshopAppId, 10);
-    const pubfileId = parseInt(workshopPubfileId, 10);
-    if (!appid || !pubfileId || isNaN(appid) || isNaN(pubfileId)) {
-      toast(t("toastError"), t("enterValidIds"), 3000);
-      return;
-    }
-    const result = await startWorkshopDownload(appid, pubfileId);
-    if (result.success) {
-      setWorkshopState({
-        status: "downloading",
-        progress: 0,
-        message: t("startingDownload"),
-      });
-      toast(t("toastDownloadStarted"), `Workshop ${pubfileId}`, 2000);
-    } else {
-      toast(t("toastError"), result.error || t("downloadFailed"), 4000);
-    }
-  };
-
-  const handleCancelWorkshop = async () => {
-    await cancelWorkshopDownload();
-  };
-
-  // Poll individual download states
-  useEffect(() => {
-    if (downloads.length === 0) return;
-    const interval = setInterval(async () => {
-      const updated = await Promise.all(
-        downloads.map(async (d: ActiveDownload) => {
-          if (["done", "failed", "cancelled"].includes(d.status)) return d;
-          const status = await getDownloadStatus(d.appid);
-          if (status.success && status.state) {
-            return { ...d, ...status.state };
-          }
-          return d;
-        }),
-      );
-      setDownloads(updated);
-    }, 1500);
-    return () => clearInterval(interval);
-  }, [downloads]);
-
+  const entries = Object.entries(downloads);
   return (
-    <>
+    <ScrollPage>
+      <PanelSection title={t("activeDownloads")}>
+        {entries.length === 0 && <Note>{t("noActiveDownloads")}</Note>}
+        {entries.map(([id, st]) => {
+          const appid = parseInt(id, 10);
+          const pct = downloadPercent(st);
+          const running = !TERMINAL.includes(st.status);
+          return (
+            <div key={appid}>
+              <Note tone={st.status === "failed" ? "danger" : st.status === "done" ? "ok" : undefined}>
+                <span style={{ color: C.text }}>AppID {appid}</span> · {statusLabel(t, st.status)}
+                {st.currentApi && ` · ${st.currentApi}`}
+                {st.status === "failed" && st.error && <div>{formatDownloadError(t, st.error)}</div>}
+              </Note>
+              {pct !== null && (
+                <Meter
+                  pct={pct}
+                  caption={<span>{`${formatBytes(st.bytesRead || 0)} / ${formatBytes(st.totalBytes)} · ${pct}%`}</span>}
+                />
+              )}
+              {running && (
+                <PanelSectionRow>
+                  <ButtonItem layout="below" onClick={() => cancelDownload(appid)}>
+                    {t("cancel")}
+                  </ButtonItem>
+                </PanelSectionRow>
+              )}
+            </div>
+          );
+        })}
+      </PanelSection>
       <PanelSection title={t("manualDownload")}>
         <PanelSectionRow>
-          <TextField
-            label="AppID"
-            value={manualAppId}
-            onChange={(e: any) => setManualAppId(e?.target?.value ?? "")}
-          />
+          <TextField label="AppID" value={manualAppId} onChange={(e: any) => setManualAppId(e?.target?.value ?? "")} />
         </PanelSectionRow>
         <PanelSectionRow>
           <ButtonItem layout="below" onClick={handleManualDownload}>
@@ -143,106 +86,11 @@ export function Downloads() {
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
-
-      {/* Active Downloads */}
-      {downloads.length > 0 && (
-        <PanelSection title={t("activeDownloads")}>
-          {downloads.map((d: ActiveDownload) => (
-            <PanelSectionRow key={d.appid}>
-              <div>
-                <div style={{ fontSize: "13px", color: "#dcdedf" }}>
-                  AppID: {d.appid} — {statusLabel(d.status)}
-                </div>
-                {d.currentApi && (
-                  <div style={{ fontSize: "11px", color: "#8b929a" }}>
-                    API: {d.currentApi}
-                  </div>
-                )}
-                {d.totalBytes > 0 && (
-                  <ProgressBar value={d.bytesRead} max={d.totalBytes} />
-                )}
-                {d.error && (
-                  <div style={{ fontSize: "11px", color: "#ff4444" }}>
-                    {d.error}
-                  </div>
-                )}
-                {!["done", "failed", "cancelled"].includes(d.status) && (
-                  <ButtonItem
-                    layout="below"
-                    onClick={async () => {
-                      await cancelDownload(d.appid);
-                      setDownloads((prev: ActiveDownload[]) =>
-                        prev.map((x: ActiveDownload) =>
-                          x.appid === d.appid
-                            ? { ...x, status: "cancelled" }
-                            : x,
-                        ),
-                      );
-                    }}
-                  >
-                    {t("cancel")}
-                  </ButtonItem>
-                )}
-              </div>
-            </PanelSectionRow>
-          ))}
-        </PanelSection>
-      )}
-
-      {/* Workshop Download */}
-      <PanelSection title={t("workshopDownload")}>
-        <PanelSectionRow>
-          <TextField
-            label="AppID"
-            value={workshopAppId}
-            onChange={(e: any) => setWorkshopAppId(e?.target?.value ?? "")}
-          />
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <TextField
-            label={t("workshopItemId")}
-            value={workshopPubfileId}
-            onChange={(e: any) => setWorkshopPubfileId(e?.target?.value ?? "")}
-          />
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <ButtonItem layout="below" onClick={handleWorkshopDownload}>
-            {t("downloadWorkshopItem")}
-          </ButtonItem>
-        </PanelSectionRow>
-        {workshopState && (
-          <>
-            <PanelSectionRow>
-              <div style={{ fontSize: "12px", color: "#dcdedf" }}>
-                {workshopState.message || statusLabel(workshopState.status)}
-              </div>
-            </PanelSectionRow>
-            {workshopState.progress > 0 &&
-              workshopState.status === "downloading" && (
-                <PanelSectionRow>
-                  <ProgressBar
-                    value={workshopState.progress}
-                    max={100}
-                    label={t("workshopDownload")}
-                  />
-                </PanelSectionRow>
-              )}
-            {workshopState.status === "downloading" && (
-              <PanelSectionRow>
-                <ButtonItem layout="below" onClick={handleCancelWorkshop}>
-                  {t("cancelWorkshopDownload")}
-                </ButtonItem>
-              </PanelSectionRow>
-            )}
-          </>
-        )}
-      </PanelSection>
-
       <PanelSection>
         <ButtonItem layout="below" onClick={() => Navigation.NavigateBack()}>
           {t("back")}
         </ButtonItem>
       </PanelSection>
-    </>
+    </ScrollPage>
   );
 }
